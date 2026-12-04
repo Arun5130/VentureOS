@@ -1,0 +1,123 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ventureos-api"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.13,<2",
+    "argon2-cffi>=23,<26",
+    "email-validator>=2,<3",
+    "httpx>=0.28,<1",
+    "fastapi>=0.115,<1",
+    "prometheus-client>=0.21,<1",
+    "psycopg[binary]>=3.2,<4",
+    "pyjwt>=2.10,<3",
+    "redis>=5,<8",
+    "sqlalchemy>=2,<3",
+    "uuid6>=2024.7.10",
+    "uvicorn>=0.34,<1",
+]
+
+[project.optional-dependencies]
+dev = ["import-linter>=2.17,<3", "pytest>=8,<10"]
+
+[tool.setuptools.packages.find]
+include = ["ventureos*"]
+
+[tool.importlinter]
+root_package = "ventureos"
+
+# Check direct calls. Each destination enforces its own downstream dependencies.
+# The lone composition root is ventureos.main, outside the domain contracts.
+[[tool.importlinter.contracts]]
+name = "Identity uses only shared platform infrastructure"
+type = "forbidden"
+source_modules = ["ventureos.identity"]
+forbidden_modules = ["ventureos.*"]
+allow_indirect_imports = true
+unmatched_ignore_imports_alerting = "none"
+ignore_imports = [
+    "ventureos.identity.verification -> ventureos.platform.observability",
+    "ventureos.identity.throttle -> ventureos.platform.rate_limit",
+    "ventureos.identity.verification_http -> ventureos.platform.idempotency",
+    "ventureos.identity.** -> ventureos.platform.audit",
+]
+
+[[tool.importlinter.contracts]]
+name = "Business has no sibling dependencies"
+type = "forbidden"
+source_modules = ["ventureos.business"]
+forbidden_modules = ["ventureos.*"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Platform has no sibling dependencies"
+type = "forbidden"
+source_modules = ["ventureos.platform"]
+forbidden_modules = ["ventureos.*"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Suppliers use the business service and audit"
+type = "forbidden"
+source_modules = ["ventureos.suppliers"]
+forbidden_modules = ["ventureos.*"]
+allow_indirect_imports = true
+unmatched_ignore_imports_alerting = "none"
+ignore_imports = [
+    "ventureos.suppliers.** -> ventureos.business.service",
+    "ventureos.suppliers.** -> ventureos.platform.audit",
+]
+
+[[tool.importlinter.contracts]]
+name = "Procurement uses supplier and business services and audit"
+type = "forbidden"
+source_modules = ["ventureos.procurement"]
+forbidden_modules = ["ventureos.*"]
+allow_indirect_imports = true
+unmatched_ignore_imports_alerting = "none"
+ignore_imports = [
+    "ventureos.procurement.** -> ventureos.suppliers.service",
+    "ventureos.procurement.** -> ventureos.business.service",
+    "ventureos.procurement.** -> ventureos.platform.audit",
+]
+
+[[tool.importlinter.contracts]]
+name = "FairMatch uses procurement and supplier services and audit"
+type = "forbidden"
+source_modules = ["ventureos.fairmatch"]
+forbidden_modules = ["ventureos.*"]
+allow_indirect_imports = true
+unmatched_ignore_imports_alerting = "none"
+ignore_imports = [
+    "ventureos.fairmatch.** -> ventureos.procurement.service",
+    "ventureos.fairmatch.** -> ventureos.suppliers.service",
+    "ventureos.fairmatch.** -> ventureos.platform.audit",
+]
+
+[[tool.importlinter.contracts]]
+name = "Intelligence uses business and supplier services"
+type = "forbidden"
+source_modules = ["ventureos.intelligence"]
+forbidden_modules = ["ventureos.*"]
+allow_indirect_imports = true
+unmatched_ignore_imports_alerting = "none"
+ignore_imports = [
+    "ventureos.intelligence.** -> ventureos.business.service",
+    "ventureos.intelligence.** -> ventureos.suppliers.service",
+]
+
+[[tool.importlinter.contracts]]
+name = "Copilot calls domain services through its tools"
+type = "forbidden"
+source_modules = ["ventureos.copilot"]
+forbidden_modules = ["ventureos.*"]
+allow_indirect_imports = true
+unmatched_ignore_imports_alerting = "none"
+ignore_imports = [
+    "ventureos.copilot.tools -> ventureos.*.service",
+    "ventureos.copilot.tools.** -> ventureos.*.service",
+]

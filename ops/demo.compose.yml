@@ -1,0 +1,30 @@
+name: ventureos-demo
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: ventureos_demo
+      POSTGRES_PASSWORD: ventureos-demo-db
+    ports:
+      - "127.0.0.1:55436:5432"
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ../apps/api/tests/db/roles.sql:/docker-entrypoint-initdb.d/roles.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "ventureos_demo"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:56381:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  postgres:

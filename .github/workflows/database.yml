@@ -1,0 +1,44 @@
+name: Database
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  migrations-real-pg:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ventureos_test
+          # The 100-request acceptance test opens auth and tenant connections.
+          POSTGRES_INITDB_ARGS: "-c max_connections=225"
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s
+          --health-timeout 3s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/ventureos_test
+      TEST_ROLE_PASSWORD: ventureos-test
+      TEST_REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e 'apps/api[dev]'
+      - name: Enforce API module boundaries
+        working-directory: apps/api
+        run: lint-imports
+      - run: psql 'postgresql://postgres:postgres@localhost:5432/ventureos_test' -v ON_ERROR_STOP=1 -f apps/api/tests/db/roles.sql
+      - run: alembic -c apps/api/alembic.ini upgrade head
+      - run: python apps/api/scripts/assert_extensions.py
+      - run: pytest apps/api/tests/db -q
