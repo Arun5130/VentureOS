@@ -98,6 +98,13 @@ jobs:
                   p95 = metrics["p95_turn_seconds"]
                   if p95 is not None:
                       print(f"- Completed-turn p95 {p95:.3f} s", file=summary)
+                  first = metrics["p95_first_model_token_seconds"]
+                  if first is None:
+                      print("- First model token p95 unavailable", file=summary)
+                  else:
+                      print(f"- First model token p95 {first:.3f} s ({metrics['first_model_token_samples']} samples)", file=summary)
+                  if metrics["missing_proposal_timings"]:
+                      print(f"- Proposals missing first-token timing {metrics['missing_proposal_timings']}", file=summary)
                   if not metrics["passed"]:
                       print("::warning::Copilot live evaluation missed its thresholds. Review the summary and artifact.")
           PY

@@ -219,7 +219,8 @@ def request_draft(
                             pass
                 raise
 
-            log_event(logger, "copilot.intake_usage", trace_id=trace, tokens_used=interpretation.tokens_used)
+            log_event(logger, "copilot.intake_usage", trace_id=trace, tokens_used=interpretation.tokens_used,
+                      first_model_token_seconds=interpretation.first_model_token_seconds)
 
             def finish(buyer: tools.Actor) -> dict:
                 workflow.require_session(conn, session_id)

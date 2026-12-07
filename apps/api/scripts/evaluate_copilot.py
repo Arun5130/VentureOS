@@ -1,11 +1,13 @@
 """Evaluate synthetic RFQs through the Copilot SSE route on a disposable database."""
 
 from argparse import ArgumentParser
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from hashlib import sha256
 import json
+import logging
 from math import ceil, isfinite
 import os
 from pathlib import Path
@@ -28,6 +30,7 @@ from ventureos.main import create_app
 FIXTURE = Path(__file__).resolve().parents[1] / "tests" / "db" / "fixtures" / "copilot_replay.json"
 SESSIONS = "/copilot/sessions"
 TURN_TARGET_SECONDS = 15
+FIRST_TOKEN_TARGET_SECONDS = 2
 FIELD_TARGET = 0.90
 
 
@@ -65,6 +68,36 @@ class CaseResult:
     tokens: int
     mismatches: list[str]
     error_code: str | None = None
+    first_model_token_seconds: float | None = None
+
+
+class IntakeTimings(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(logging.INFO)
+        self.by_trace: dict[str, float] = {}
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            event = json.loads(record.getMessage())
+        except ValueError:
+            return
+        if event.get("event") == "copilot.intake_usage" and event.get("first_model_token_seconds") is not None:
+            self.by_trace[event["trace_id"]] = event["first_model_token_seconds"]
+
+
+@contextmanager
+def collect_timings():
+    logger = logging.getLogger("ventureos.copilot_http")
+    previous_level = logger.level
+    handler = IntakeTimings()
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    try:
+        yield handler.by_trace
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(previous_level)
+        handler.close()
 
 
 def _seed(client: TestClient, category: str, inventory: dict[str, str]) -> Buyer:
@@ -112,7 +145,8 @@ def _mismatches(expected: dict, buyer: Buyer, result: dict) -> list[str]:
     return [field for field, valid in checks.items() if not valid]
 
 
-def _turn(client, db, buyer: Buyer, case: str, text: str, expected: dict | None) -> CaseResult:
+def _turn(client, db, buyer: Buyer, case: str, text: str, expected: dict | None,
+          timings: dict[str, float]) -> CaseResult:
     buyer.renew_if_needed(client)
     started = monotonic()
     response = client.post(f"{SESSIONS}/{buyer.session}/messages",
@@ -122,15 +156,17 @@ def _turn(client, db, buyer: Buyer, case: str, text: str, expected: dict | None)
     (total,) = db.execute("SELECT tokens_used FROM copilot_sessions WHERE id = %s", (buyer.session,)).fetchone()
     tokens, buyer.tokens_used = total - buyer.tokens_used, total
     mismatches = _mismatches(expected, buyer, result) if expected is not None and event == "proposal" else []
+    first_token = timings.pop(response.headers["X-Trace-Id"], None)
     return CaseResult(case, "proposal" if expected is not None else "clarification", event, round(seconds, 3),
-                      tokens, mismatches, result.get("error", {}).get("code"))
+                      tokens, mismatches, result.get("error", {}).get("code"),
+                      round(first_token, 3) if first_token is not None else None)
 
 
 def _percentile(values: list[float], percentile: float) -> float | None:
     return sorted(values)[ceil(percentile * len(values)) - 1] if values else None
 
 
-def summarize(results: list[CaseResult], rfqs: int, foreign_status: int) -> dict:
+def summarize(results: list[CaseResult], rfqs: int, foreign_status: int, *, require_first_token: bool) -> dict:
     golden = [case for case in results if case.expected_event == "proposal"]
     proposals = [case for case in golden if case.event == "proposal"]
     exact = sum(not case.mismatches for case in proposals)
@@ -142,6 +178,12 @@ def summarize(results: list[CaseResult], rfqs: int, foreign_status: int) -> dict
     durations = [case.seconds for case in results if case.event != "error"]
     p95 = _percentile(durations, 0.95)
     errors = len(results) - len(durations)
+    first_tokens = [case.first_model_token_seconds for case in results
+                    if case.event != "error" and case.first_model_token_seconds is not None]
+    first_token_p95 = _percentile(first_tokens, 0.95)
+    missing_proposal_timings = sum(case.first_model_token_seconds is None for case in proposals)
+    first_token_passed = (first_token_p95 is not None and first_token_p95 <= FIRST_TOKEN_TARGET_SECONDS
+                          and missing_proposal_timings == 0)
     return {
         "golden_cases": len(golden), "exact_proposals": exact, "field_accuracy": round(field_accuracy, 4),
         "incorrect_proposals": incorrect_proposals, "negative_cases": len(negative),
@@ -149,13 +191,19 @@ def summarize(results: list[CaseResult], rfqs: int, foreign_status: int) -> dict
         "errors": errors, "rfqs_created": rfqs, "tokens_recorded": sum(case.tokens for case in results),
         "p50_turn_seconds": _percentile(durations, 0.50), "p95_turn_seconds": p95,
         "max_turn_seconds": max(durations, default=None),
+        "first_model_token_samples": len(first_tokens),
+        "p50_first_model_token_seconds": _percentile(first_tokens, 0.50),
+        "p95_first_model_token_seconds": first_token_p95,
+        "missing_proposal_timings": missing_proposal_timings if require_first_token else None,
         "passed": (field_accuracy >= FIELD_TARGET and incorrect_proposals == errors == rfqs == 0
                    and negatives_passed == len(negative) and foreign_status == 404
-                   and p95 is not None and p95 <= TURN_TARGET_SECONDS),
+                   and p95 is not None and p95 <= TURN_TARGET_SECONDS
+                   and (not require_first_token or first_token_passed)),
     }
 
 
-def evaluate(client: TestClient, db: psycopg.Connection, interval: float) -> dict:
+def evaluate(client: TestClient, db: psycopg.Connection, interval: float,
+             timings: dict[str, float], *, require_first_token: bool) -> dict:
     fixture_bytes = FIXTURE.read_bytes()
     fixture = json.loads(fixture_bytes)
     cases = [(f"golden-{wording_number:02d}-{case_number:02d}", wording.format_map(case), case)
@@ -176,7 +224,7 @@ def evaluate(client: TestClient, db: psycopg.Connection, interval: float) -> dic
     for number, (label, text, expected) in enumerate(cases):
         started = monotonic()
         buyer = buyers[number % len(buyers)]
-        results.append(_turn(client, db, buyer, label, text, expected))
+        results.append(_turn(client, db, buyer, label, text, expected, timings))
         if (number + 1) % 10 == 0 or number + 1 == len(cases):
             print(f"Evaluated {number + 1}/{len(cases)} cases", file=sys.stderr, flush=True)
         if number + 1 < len(cases):
@@ -186,7 +234,8 @@ def evaluate(client: TestClient, db: psycopg.Connection, interval: float) -> dic
     for buyer in [*buyers, outsider]:
         buyer.renew_if_needed(client)
         rfqs += len(client.get("/rfqs", headers=buyer.headers()).raise_for_status().json())
-    return {"fixture_sha256": sha256(fixture_bytes).hexdigest(), "summary": summarize(results, rfqs, foreign.status_code),
+    return {"fixture_sha256": sha256(fixture_bytes).hexdigest(),
+            "summary": summarize(results, rfqs, foreign.status_code, require_first_token=require_first_token),
             "cases": [asdict(result) for result in results]}
 
 
@@ -214,12 +263,14 @@ def main() -> int:
     with (
         psycopg.connect(**credentials, autocommit=True) as db,
         TestClient(create_app(settings), base_url="https://copilot-eval.example.com") as client,
+        collect_timings() as timings,
     ):
-        report = evaluate(client, db, args.interval)
+        report = evaluate(client, db, args.interval, timings, require_first_token=args.transport == "gemini")
 
     report.update(transport=args.transport, model=None if args.transport == "stub" else MODEL,
                   finished_at=datetime.now(UTC).isoformat(), interval_seconds=args.interval,
-                  targets={"field_accuracy": FIELD_TARGET, "p95_turn_seconds": TURN_TARGET_SECONDS})
+                  targets={"field_accuracy": FIELD_TARGET, "p95_turn_seconds": TURN_TARGET_SECONDS,
+                           "p95_first_model_token_seconds": FIRST_TOKEN_TARGET_SECONDS if args.transport == "gemini" else None})
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report["summary"], indent=2))
     return 0 if report["summary"]["passed"] else 1
