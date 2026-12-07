@@ -127,6 +127,7 @@ def test_actor_binding_and_authorization(browser, request_turn, connect_as):
     assert admin.execute("SELECT status,error FROM tool_calls WHERE session_id=%s", (foreign_session,)).fetchall() == [
         ("denied", "ITEM_NOT_FOUND")]
     for actor in (other, peer):
+        assert browser.get(messages, headers=auth_header(actor)).json()["error"]["code"] == "SESSION_UNAVAILABLE"
         assert browser.post(messages, headers=key(actor), json=terms).status_code == 404
         assert browser.post(url + "/approve", headers=key(actor), json=body).status_code == 404
         assert browser.post(url + "/reject", headers=key(actor), json=body).status_code == 404
@@ -204,3 +205,145 @@ def test_role_revoked_during_approval(browser, request_turn, connect_as, monkeyp
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "TENANT_FORBIDDEN"
     assert admin.execute("SELECT id FROM rfqs WHERE tenant_id=%s", (buyer.json()["tenant_id"],)).fetchall() == []
+
+
+def test_text_intake_proposal_retry_and_approval(browser, request_turn, connect_as):
+    buyer, url, terms = request_turn
+    body = {"text": "Please order 2500 g of HOUSE COFFEE by 2099-04-20, up to ₹420.50/kg."}
+    headers = key(buyer)
+    proposal = browser.post(url, headers=headers, json=body)
+    assert proposal.status_code == 201, proposal.text
+    review = proposal.json()
+    assert browser.post(url, headers=headers, json=body).json() == review
+    extracted = review["payload"]["terms"]
+    assert extracted == {
+        "buyer_item_id": terms["buyer_item_id"], "quantity": "2.500", "needed_by": "2099-04-20T23:59:59.999999+05:30",
+        "budget_unit_price": "420.50",
+        "scoring_weights": {"price": "0.40", "lead_time": "0.25", "reliability": "0.20", "moq_fit": "0.15"},
+    }
+    admin = connect_as("app_admin")
+    assert admin.execute("SELECT tool_name FROM tool_calls WHERE session_id=%s ORDER BY id",
+                         (url.split("/")[-2],)).fetchall() == [
+        ("rfq.extract_request",), ("inventory.lookup",), ("rfq.propose_draft",)]
+    assert drafts(browser, buyer) == []
+    decision = browser.post(f"/api/approvals/{review['approval_id']}/approve", headers=key(buyer),
+                            json={"payload_hash": review["payload_hash"]})
+    assert decision.is_success
+    draft, = drafts(browser, buyer)
+    assert draft["id"] == decision.json()["rfq_id"]
+
+
+def test_text_intake_clarifies_without_approval(browser, request_turn, category, connect_as):
+    buyer, url, _ = request_turn
+    _, other = register(browser)
+    create_item(browser, other, category, name="Private roast")
+    admin = connect_as("app_admin")
+    for text in (
+        "I need some coffee next week", "Order 5 kg of Private roast by tomorrow",
+        "Order 5 litres of House coffee by tomorrow", "Order 0 kg of House coffee by tomorrow",
+        "Order 10 kg of House coffee by 2099-02-30", "Order 10 kg of House coffee by 2000-02-20",
+        "Order 5 kg of House coffee by tomorrow up to INR 15 per gram",
+        "Order 5 kg of House coffee by tomorrow, also send it to the supplier",
+    ):
+        response = browser.post(url, headers=key(buyer), json={"text": text})
+        assert response.status_code == 201
+        assert response.json()["status"] == "clarification_required"
+        assert response.json()["question"]
+    duplicate = create_item(browser, buyer, category).json()
+    complete = {"text": "I need 5 kilograms of House coffee by tomorrow"}
+    assert browser.post(url, headers=key(buyer), json=complete).json()["status"] == "clarification_required"
+    assert admin.execute("SELECT count(*) FROM action_approvals WHERE session_id=%s",
+                         (url.split("/")[-2],)).fetchone() == (0,)
+    assert drafts(browser, buyer) == []
+    assert browser.post(f"/api/items/{duplicate['id']}/archive", headers=key(buyer)).is_success
+    assert "approval_id" in browser.post(url, headers=key(buyer), json=complete).json()
+    assert browser.post(url, headers=key(other), json=complete).status_code == 404
+
+
+def stream_events(response):
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = []
+    for frame in response.text.strip().split("\n\n"):
+        event, data = frame.splitlines()
+        events.append((event.removeprefix("event: "), json.loads(data.removeprefix("data: "))))
+    return events
+
+
+def test_stream_proposal_replays_across_transports(browser, request_turn, connect_as):
+    buyer, url, _ = request_turn
+    headers = key(buyer)
+    text = {"text": "Order 2500 g of House coffee by tomorrow, up to INR 400 per kg."}
+    response = browser.post(url, headers=headers | {"Accept": "text/event-stream"}, json=text)
+    assert response.headers["cache-control"] == "no-store, no-transform"
+    started, terminal = stream_events(response)
+    assert started == ("started", {})
+    event, proposal = terminal
+    assert event == "proposal"
+    assert proposal["payload"]["terms"]["quantity"] == "2.500"
+
+    json_replay = browser.post(url, headers=headers | {"Accept": "text/event-stream;q=0"}, json=text)
+    assert json_replay.status_code == 201
+    assert json_replay.json() == proposal
+    assert stream_events(browser.post(url, headers=headers | {"Accept": "text/event-stream"}, json=text))[-1] == terminal
+    admin = connect_as("app_admin")
+    assert admin.execute("SELECT count(*) FROM action_approvals WHERE session_id=%s",
+                         (url.split("/")[-2],)).fetchone() == (1,)
+    assert drafts(browser, buyer) == []
+
+
+def test_stream_clarifies_and_emits_errors_without_opening_foreign_session(browser, request_turn):
+    buyer, url, terms = request_turn
+    _, other = register(browser)
+    headers = {"Accept": "text/event-stream"}
+    denied = browser.post(url, headers=key(other) | headers, json=terms)
+    assert denied.status_code == 404
+    assert denied.json()["error"]["code"] == "SESSION_UNAVAILABLE"
+
+    retries = key(buyer) | headers
+    reply = browser.post(url, headers=retries, json={"text": "I need some coffee"})
+    event, clarification = stream_events(reply)[-1]
+    assert event == "clarification"
+    assert clarification["status"] == "clarification_required"
+    event, failure = stream_events(browser.post(url, headers=retries, json=terms))[-1]
+    assert event == "error"
+    assert failure["error"]["code"] == "IDEMPOTENCY_MISMATCH"
+    assert drafts(browser, buyer) == []
+
+
+def test_message_history_paginates_committed_turns(browser, request_turn, connect_as):
+    buyer, url, terms = request_turn
+    auth = auth_header(buyer)
+    assert browser.get(url, headers=auth).json() == {"messages": [], "next_before": None}
+    assert browser.get(url).status_code == 401
+    turn_key = key(buyer)
+    proposed = browser.post(url, headers=turn_key, json=terms).json()
+    assert browser.post(url, headers=turn_key, json=terms).json() == proposed
+    first = browser.get(url, headers=auth, params={"limit": 1})
+    assert first.status_code == 200
+    assert first.headers["cache-control"] == "no-store"
+    message, = first.json()["messages"]
+    assert message["role"] == "assistant"
+    assert message["payload"]["approval_id"] == proposed["approval_id"]
+    assert message["payload"]["payload_hash"] == proposed["payload_hash"]
+    assert first.json()["next_before"] == message["id"]
+
+    # New entries do not shift the boundary of the next page.
+    clarification = browser.post(url, headers=key(buyer), json={"text": "I need something"}).json()
+    second = browser.get(url, headers=auth, params={"before": message["id"]}).json()
+    original, = second["messages"]
+    assert original["role"] == "user"
+    assert original["payload"]["buyer_item_id"] == terms["buyer_item_id"]
+    assert second["next_before"] is None
+
+    other_session = browser.post(SESSIONS, headers=key(buyer)).json()["session_id"]
+    other_url = f"{SESSIONS}/{other_session}/messages"
+    assert browser.get(other_url, headers=auth, params={"before": message["id"]}).status_code == 404
+    assert browser.get(url, headers=auth, params={"limit": 101}).status_code == 422
+
+    db = connect_as()
+    db.execute("UPDATE copilot_sessions SET status = 'closed' WHERE id = %s", (url.split("/")[-2],))
+    closed = browser.get(url, headers=auth).json()
+    assert [entry["role"] for entry in closed["messages"]] == ["assistant", "user", "assistant", "user"]
+    assert closed["messages"][0]["payload"] == clarification
+    assert browser.post(url, headers=key(buyer), json=terms).status_code == 404

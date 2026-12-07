@@ -66,8 +66,13 @@ def mount_api(api):
 
 
 @pytest.fixture
-def browser_app(browser_settings):
-    return mount_api(create_app(browser_settings))
+def api_app(browser_settings):
+    return create_app(browser_settings)
+
+
+@pytest.fixture
+def browser_app(api_app):
+    return mount_api(api_app)
 
 
 @pytest.fixture

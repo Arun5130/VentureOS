@@ -49,6 +49,16 @@ def get_item(conn: Connection, item_id: UUID, *, lock: bool = False, include_arc
     return item
 
 
+def match_active_item_name(conn: Connection, tenant_id: UUID, name: str) -> list[dict]:
+    """Return at most two exact matches so a buyer must resolve ambiguous names."""
+    with conn.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute("""
+            SELECT i.id, i.base_unit, t.timezone FROM items i JOIN tenants t ON i.tenant_id = t.id
+            WHERE i.tenant_id = %s AND lower(i.name) = lower(%s) AND i.archived_at IS NULL
+            ORDER BY i.id LIMIT 2 FOR UPDATE OF i
+        """, (tenant_id, name)).fetchall()
+
+
 def list_items(conn: Connection, *, low_stock: bool = False) -> list[dict]:
     low_stock_filter = " AND (l.quantity < 0 OR l.quantity <= i.reorder_threshold)" if low_stock else ""
     with conn.cursor(row_factory=dict_row) as cursor:

@@ -6,11 +6,12 @@ from time import monotonic
 from uuid import UUID
 
 from psycopg import Connection
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 from uuid6 import uuid7
 
-from ventureos.copilot import tools
+from ventureos.copilot import intake, provider, tools
 
 
 def digest(payload: dict) -> str:
@@ -77,18 +78,106 @@ class Turn:
                   status, error, int((monotonic() - started) * 1000), self.trace))
 
 
-def start_turn(conn, actor, session_id, payload, trace) -> Turn:
+def require_session(conn: Connection, session_id: UUID) -> None:
     if conn.execute("SELECT 1 FROM copilot_sessions WHERE id = %s AND status = 'active'",
                     (session_id,)).fetchone() is None:
         raise tools.Refusal("SESSION_UNAVAILABLE")
+
+
+def read_history(
+    conn: Connection, session_id: UUID, *, before: UUID | None, limit: int,
+) -> dict:
+    # Both lookups run under the requesting actor's RLS context, including for closed sessions.
+    if conn.execute("SELECT 1 FROM copilot_sessions WHERE id = %s", (session_id,)).fetchone() is None:
+        raise tools.Refusal("SESSION_UNAVAILABLE")
+    boundary = ""
+    parameters: list = [session_id]
+    if before is not None:
+        anchor = conn.execute(
+            "SELECT created_at FROM copilot_messages WHERE session_id = %s AND id = %s",
+            (session_id, before),
+        ).fetchone()
+        if anchor is None:
+            raise tools.Refusal("MESSAGE_CURSOR_UNAVAILABLE")
+        boundary = "AND (created_at, id) < (%s, %s)"
+        parameters.extend((anchor[0], before))
+
+    with conn.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute(f"""
+            SELECT id, role, content, payload, created_at FROM copilot_messages
+            WHERE session_id = %s {boundary}
+            ORDER BY created_at DESC, id DESC
+            LIMIT %s
+        """, (*parameters, limit + 1)).fetchall()
+    return {"messages": rows[:limit], "next_before": rows[limit - 1]["id"] if len(rows) > limit else None}
+
+
+def start_turn(conn, actor, session_id, payload, trace) -> Turn:
+    require_session(conn, session_id)
     return Turn(conn, actor, session_id, message(conn, actor, session_id, "user", payload), trace)
 
 
-def propose(conn, actor, session_id, terms, trace) -> dict:
-    turn = start_turn(conn, actor, session_id, terms.model_dump(mode="json"), trace)
+def _charge_stub_usage(conn: Connection, session_id: UUID, payload: dict) -> None:
+    # Provider-free estimate. A model integration must account for its actual token usage.
+    size = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    units = (size + 3) // 4
+    row = conn.execute("""
+        UPDATE copilot_sessions
+        SET tokens_used = tokens_used + %s
+        WHERE id = %s AND status = 'active' AND token_budget - tokens_used >= %s
+        RETURNING tokens_used
+    """, (units, session_id, units)).fetchone()
+    if row is None:
+        raise tools.Refusal("COPILOT_BUDGET_EXHAUSTED")
+
+
+def remaining_budget(conn: Connection, session_id: UUID) -> int:
+    row = conn.execute("""
+        SELECT token_budget - tokens_used FROM copilot_sessions WHERE id = %s AND status = 'active'
+    """, (session_id,)).fetchone()
+    if row is None:
+        raise tools.Refusal("SESSION_UNAVAILABLE")
+    return row[0]
+
+
+def account_provider_usage(conn: Connection, session_id: UUID, units: int) -> None:
+    # Reconcile the vendor total under the row lock even if a concurrent local turn spent capacity.
+    available = conn.execute("""
+        SELECT token_budget - tokens_used FROM copilot_sessions WHERE id = %s FOR UPDATE
+    """, (session_id,)).fetchone()
+    if available is None:
+        raise tools.Refusal("SESSION_UNAVAILABLE")
+    conn.execute("""
+        UPDATE copilot_sessions SET tokens_used = tokens_used + %s WHERE id = %s
+    """, (min(units, available[0]), session_id))
+    if units > available[0]:
+        raise tools.Refusal("COPILOT_BUDGET_EXHAUSTED")
+
+
+def propose(conn, actor, session_id, terms, trace, *, interpretation: provider.Interpretation | None = None) -> dict:
+    incoming = terms.model_dump(mode="json")
+    if interpretation is None:
+        _charge_stub_usage(conn, session_id, incoming)
+    else:
+        account_provider_usage(conn, session_id, interpretation.tokens_used)
+    # The usage update serializes turns in this session through commit.
+    turn = Turn(conn, actor, session_id, message(conn, actor, session_id, "user", incoming), trace)
+    if isinstance(terms, intake.BuyerMessage):
+        if interpretation is None:
+            terms = turn.call(tools.EXTRACT, terms)
+        else:
+            terms = turn.call(tools.RESOLVE, tools.ExtractedRequest(result=interpretation.result))
+        if isinstance(terms, intake.Clarification):
+            response = terms.model_dump(mode="json")
+            if interpretation is None:
+                _charge_stub_usage(conn, session_id, response)
+            message(conn, actor, session_id, "assistant", response)
+            return response
     item = turn.call(tools.INVENTORY, tools.Lookup(buyer_item_id=terms.buyer_item_id))
     draft = turn.call(tools.PROPOSE, tools.ProposalInput(terms=terms, item=item))
     payload = draft.model_dump(mode="json")
+    if interpretation is None:
+        _charge_stub_usage(conn, session_id, payload)
     approval_id, payload_hash = uuid7(), digest(payload)
     expires_at, = conn.execute("""
         INSERT INTO action_approvals (id, session_id, user_id, tenant_id, action, payload, payload_hash)

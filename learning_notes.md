@@ -366,9 +366,9 @@ A real Chromium run over the seeded Next.js and FastAPI servers exercised buyer 
 
 ## Resume checkpoint · P2 Copilot
 
-### Implemented through the first P2 slice
+### Implemented through the nightly Gemini workflow
 
-The deterministic stub accepts structured buyer terms and returns a validated RFQ proposal. It uses the manual procurement service to save an individual draft after explicit approval. The migration head is `0003_copilot`, chained from `0002_counters`. Git metadata was unavailable in this workspace.
+The deterministic stub accepts structured buyer terms or an English request for one inventory item. It returns a validated RFQ proposal or asks the buyer to resend the full request with the missing or corrected terms. It uses the manual procurement service to save an individual draft after explicit approval. The migration head is `0003_copilot_budget`, which adds a usage constraint and the scoped grant for session accounting.
 
 P1 includes the buyer and supplier web workspaces. Its prior Chromium rehearsal covered search, invitations, two supplier quotes, a counter-offer and revision, acceptance, and receipt of 10 kg for INR 6,184.50.
 
@@ -377,7 +377,7 @@ P1 includes the buyer and supplier web workspaces. Its prior Chromium rehearsal 
 Use an authenticated buyer or owner in a buyer-capable tenant. Send a bearer token and an `Idempotency-Key` on each POST. Use a fresh key for each distinct operation and reuse the original key for a transport retry.
 
 1. `POST /copilot/sessions` returns a session ID.
-2. `POST /copilot/sessions/{session_id}/messages` accepts the same body as manual RFQ creation. Supply an active buyer item ID, quantity and a future needed-by timestamp. Budget unit price and scoring weights are optional. The response contains the approval ID, expiry, SHA-256 hash, and exact payload, including resolved weights and the item's name, category, specs and base unit.
+2. `POST /copilot/sessions/{session_id}/messages` accepts the manual RFQ body or a text body such as `{"text":"Please order 2500 g of House coffee by tomorrow, up to INR 420 per kg."}`. Use an exact active inventory item name (case-insensitive). The stub supports kg, g, L, ml and units, and optional INR budgets per base unit. Today, tomorrow and ISO dates mean end of day in the tenant timezone. An ISO timestamp with an explicit offset supplies an exact deadline. Unsupported wording, ambiguous names and invalid terms return `clarification_required` with a question. Resend the full corrected request in the session with a fresh key. A proposal includes the approval ID, expiry, hash and exact payload.
 3. After reviewing the payload, send `{"payload_hash":"<returned hash>"}` to `POST /approvals/{approval_id}/approve` or `/reject`. A successful approval returns the RFQ ID and draft status. The buyer can open it through the existing RFQ detail endpoint. Proposal and rejection create zero RFQs.
 
 The read, compute and mutate tools are registered in `apps/api/ventureos/copilot/tools.py`. Each turn permits ten invocations. Tool records carry the actor, session, message, trace and outcome. The four Copilot tables force RLS. Composite references bind child rows to the same tenant, user and session.
@@ -386,16 +386,62 @@ Approval locks the stored proposal, checks the reviewed hash and ten-minute expi
 
 ### Verification
 
-All 100 integration tests passed, including 90 existing cases and ten Copilot cases, using the fixture login roles on disposable PostgreSQL 17 with pgvector and Redis 7. Copilot coverage includes success, rejection, changed client or stored payload, expiry, edited and archived items, wrong tenant, another buyer in the same tenant, role revocation during execution, concurrent decisions, replay, the turn cap, and rollback followed by retry. The migration also passed an empty-schema downgrade and re-upgrade. All eight import contracts passed. OpenAPI regeneration was byte-for-byte reproducible and the web workspace passed typecheck and production build on Node 24.
+The English-intake baseline passed all 109 tests. The run included 102 database/API cases using the fixture login roles on disposable PostgreSQL 17 with pgvector and Redis 7, plus seven deterministic extraction and timezone cases. English intake tests verified proposal replay, explicit approval, field conversion, clarification without draft or approval creation, duplicate item names and cross-tenant isolation. Copilot coverage includes success, rejection, changed client or stored payload, expiry, edited and archived items, wrong tenant, another buyer in the same tenant, role revocation during execution, concurrent decisions, replay, the turn cap, and rollback followed by retry. The migration also passed an empty-schema downgrade and re-upgrade. All eight import contracts passed. OpenAPI regeneration was byte-for-byte reproducible and the web workspace passed typecheck and production build on Node 24.
+
+### Buyer workspace and streaming
+
+Open **Copilot** in the buyer workspace, enter a request, and choose **Prepare proposal**. Review the exact payload and SHA-256 hash in the dialog. Approval opens a path to the saved draft in **Requests**. Rejection returns to intake. The manual RFQ form is linked from Copilot.
+
+The workspace sends `Accept: text/event-stream` with its authenticated message POST. The API verifies session access before streaming, then sends a `started` event followed by one terminal `proposal`, `clarification` or `error` event. Proposal and clarification use the JSON response models. The final event follows commit. A retry with the same key retrieves the same successful result across both response formats. Structured and text clients can continue using the HTTP 201 JSON response.
+
+The review UI passed a 390 px Chromium walkthrough for clarification, exact hash review, interrupted approval retry, draft handoff, rejection, stale inputs, tampering, expiry, the manual form and supplier navigation. A live HTTP check through the production Next.js proxy received the first event at 38 ms and the proposal at 1.56 s with a controlled 1.5 s delay. JSON replay returned the same proposal and explicit approval saved one draft. This checks proxy delivery with the stub. Provider token latency remains part of the P2 gate.
+
+Both SSE integration tests passed with the real login roles. The Node tests, TypeScript check, production build, eight import contracts, and reproducible OpenAPI generation passed. Access-token verification now allows 30 seconds of issuer clock skew for the integer issued-at claim. Expiration and not-before checks retain their exact boundaries. All 112 tests passed with the standard harness against disposable PostgreSQL and Redis, including the clock-skew regression.
+
+### Message history and replay evaluation
+
+`GET /copilot/sessions/{id}/messages` returns saved messages for the authenticated buyer's own sessions, including closed sessions. It returns newest messages first and uses `next_before` to page into older messages. The cursor is scoped to the session.
+
+The database CI suite replays 100 synthetic English requests from [the Copilot fixture](apps/api/tests/db/fixtures/copilot_replay.json) through the real HTTP API. It compares the proposals with the expected terms and recorded tool results, verifies the proposal hash, and retries each request through SSE with its original key. Six clarification cases exercise unsupported requests and attempted approval bypass. The gate also checks cross-tenant denial and that the replay creates zero RFQs. All 115 tests passed on disposable PostgreSQL and Redis. The history index passed a downgrade and re-upgrade. OpenAPI regeneration, all eight import contracts, and the web tests, typecheck, and production build passed.
+
+### Session budgets and rate limiting
+
+New sessions have a 20,000-token budget. The stub estimates usage from compact UTF-8 JSON, with one unit per four bytes rounded up separately for input and output. PostgreSQL accounts for usage under a row lock. A reply that exceeds the budget leaves the recorded input and tool audit intact and creates no approval. The buyer can start a new session or open the manual RFQ form. Existing proposals retain their original approval window. Each buyer in a tenant can open ten sessions and submit thirty message attempts per minute across API instances. Committed replies and budget-stop responses replay with the original idempotency key without further charges. The Redis outage test covers history, saved reply replay, approval and manual RFQ creation. All 119 tests passed against disposable PostgreSQL and Redis. The budget migration passed a downgrade and re-upgrade. The generated OpenAPI client, eight import contracts, web tests, typecheck and production build also passed.
+
+### Copilot outage drill
+
+The drill injects a timeout and an upstream error into text intake. Both cases return `COPILOT_INTAKE_UNAVAILABLE` through the JSON and SSE routes. The integration tests check that failed turns leave the session budget, saved messages and approval count unchanged, and that the buyer can read history, replay a saved reply, approve a saved proposal and create a manual RFQ during the outage. The original key can be retried when intake recovers. All 121 tests passed on a fresh PostgreSQL and Redis run. An existing purchase-order expiry test failed at its timing boundary on the first run and passed on rerun. OpenAPI regeneration, all eight import contracts, and the web tests, typecheck and production build passed.
+
+### Gemini intake
+
+VentureOS supports Gemini 3.5 Flash-Lite via the Gemini API or explicitly via OpenRouter. Export `VENTUREOS_COPILOT_PROVIDER=gemini` with `GEMINI_API_KEY`, or `VENTUREOS_COPILOT_PROVIDER=openrouter` with `OPENROUTER_API_KEY`. The default is `stub`. Keys belong in the private, Git-ignored `.env` and must be exported into the API process.
+
+The live adapter extracts phrases and reconciles reported token usage. It allows up to two repairs and uses a circuit breaker after three consecutive upstream failures. VentureOS controls inventory resolution, proposal validation and explicit approval. The live path checks replay and request limits before calling a provider, and runs the call outside PostgreSQL transactions. The Gemini and OpenRouter transports passed mocked transport tests. A direct Gemini smoke check with synthetic RFQ text returned grounded fields in 1.62 seconds and reported 196 tokens. All 128 tests passed against disposable PostgreSQL and Redis.
+
+### Live Gemini evaluation
+
+The [evaluation script](apps/api/scripts/evaluate_copilot.py) sends the synthetic CI corpus through the real Copilot SSE API and writes JSON metrics and per-case outcomes. The stub control passed all 106 cases. The paced Gemini run used five seconds between turn starts after the project reported a 15-requests-per-minute quota. Eleven focused replay, adapter and outage tests passed.
+
+On December 6, 2026, Gemini produced 98 exact proposals from 100 golden prompts, with 98% field accuracy and zero incorrect proposals. All six clarification cases passed, the foreign tenant received HTTP 404, and the run created zero RFQs. The database recorded 21,478 tokens. Completed turns took 0.714 seconds at p50 and 0.908 seconds at p95, meeting the 15-second turn target. The provider buffers its response, so first model token latency was outside the measurement.
+
+The strict report failed on one upstream-unavailable turn. That prompt parsed successfully on diagnostic retry. One other golden prompt received a clarification. Replaying it showed Gemini included `750ml` in the extracted item name `750ml Whole milk` as well as in the amount. Preserve that first-run baseline when comparing future changes.
+
+### Quantity and item extraction repair
+
+Gemini candidates must ground the purchase quantity and item name in separate phrases from the buyer’s message. If the amount overlaps the item name, Copilot retries extraction within the existing two-repair limit, then asks for clarification if the fields remain ambiguous. A separate quantity lets buyers refer to inventory names that contain package sizes, including repeating the size when it is both the purchase amount and part of the name. When the local parser recognizes the full request and the extracted terms agree, it preserves the full item name even if Gemini returns only its suffix. The original miss and two size-prefixed item examples passed against live Gemini. The fresh integration run passed all 133 tests after a previous Redis expiry test missed its timing assertion.
+
+### Nightly Gemini evaluation
+
+The [nightly GitHub Actions workflow](.github/workflows/copilot-live-eval.yml) is configured for 02:23 UTC and supports manual dispatch on the default branch. It uses disposable PostgreSQL and Redis, paces synthetic requests at five seconds between turn starts, reports threshold failures in Actions, and retains the per-case JSON for 30 days. The repository Actions secret `COPILOT_EVAL_GEMINI_API_KEY` enables live calls after the workflow reaches the default branch. The regular pull-request suite continues to use the offline replay gate. Actionlint, a 106-case local rehearsal, and the pass, fail and missing-credential reporting checks passed.
 
 ### Next P2 work
 
-Connect natural-language extraction to the validated request contract, then add the exact-payload approval UI and SSE. The full phase gate includes grounding and replay evaluations, session budgets, rate limiting, and provider-outage fallback. Keep the manual procurement flow available. FairMatch and pool approvals are P3.
+Activate the nightly workflow on GitHub and inspect its first hosted run. First model token latency still needs a streaming provider measurement. Keep the manual procurement flow available. FairMatch and pool approvals are P3.
 
-Read ADR-0002, Architecture §6.3, FR-COP-01 through FR-COP-08 and FR-UI-04. Ask before material architecture, functionality or provider changes. The existing Gemini approval covers catalog embeddings and blended search. A P2 chat provider still needs a decision. Keep keys in the private, Git-ignored `.env`.
+Read ADR-0002, Architecture §6.3, FR-COP-01 through FR-COP-08 and FR-UI-04. Ask before material architecture, functionality or provider changes.
 
 For verification, follow `.github/workflows/database.yml` with 225 PostgreSQL connections for the P1 acceptance race. Run `lint-imports` from `apps/api` and `make web-client` after HTTP contract changes. The demo uses its own seeded database. [Web walkthrough](docs/ARCHITECTURE.md#running-the-p1-web-workspace)
 
 ### Prompt for a new chat
 
-> Continue VentureOS from “Resume checkpoint · P2 Copilot” in `learning_notes.md`. The stubbed request, review and approval flow is implemented through saved RFQ drafts. Start from the existing tool registry and validated proposal contract. Ask before selecting a chat provider or changing architecture or scope.
+> Continue VentureOS from “Resume checkpoint · P2 Copilot” in `learning_notes.md`. The provider-free Copilot supports authenticated SSE intake and hash-bound approval in the buyer workspace. History, the deterministic CI replay gate, session budgets and rate limiting are implemented. Gemini intake and optional OpenRouter transport are implemented. The live Gemini corpus baseline is recorded. The quantity and item extraction repair is implemented. The nightly provider drift workflow is configured in the repository. Verify its first hosted run after activation and continue with first-token latency measurement. Ask before material architecture, functionality or provider changes.

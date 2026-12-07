@@ -7,8 +7,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from ventureos.business import consumption_csv
 from ventureos.business import service as inventory_service
+from ventureos.copilot.intake import IntakeUnavailable
+from ventureos.copilot.provider import configured_intake
 from ventureos.copilot.tools import Refusal
-from ventureos.copilot_http import router as copilot_router
+from ventureos.copilot_http import COPILOT_LIMITS, router as copilot_router
 from ventureos.embedding_provider import configured_embeddings
 from ventureos.identity import links, sessions, verification
 from ventureos.identity.http import AdminConnectionUnavailable, AuthSettings, CsrfRejected, InvalidLoginScope, router
@@ -48,7 +50,12 @@ def create_app(settings: AuthSettings | None = None) -> FastAPI:
         embeddings = configured_embeddings(query=True)
         _app.state.embeddings = embeddings
         try:
-            yield
+            _app.state.copilot_intake = configured_intake()
+            try:
+                yield
+            finally:
+                if _app.state.copilot_intake is not None:
+                    _app.state.copilot_intake.close()
         finally:
             if embeddings is not None:
                 embeddings.close()
@@ -58,6 +65,7 @@ def create_app(settings: AuthSettings | None = None) -> FastAPI:
     app.state.auth_settings = settings
     app.state.rate_limiter = limiter
     app.state.auth_rate_limits = AUTH_LIMITS
+    app.state.copilot_rate_limits = COPILOT_LIMITS
     app.state.api_metrics = ApiMetrics()
     app.add_middleware(ObserveHttp, metrics=app.state.api_metrics)
     app.include_router(router)
@@ -91,7 +99,9 @@ def create_app(settings: AuthSettings | None = None) -> FastAPI:
         idempotency.IdempotencyInFlight: (409, "IDEMPOTENCY_IN_FLIGHT", "A request with this key is still running."),
         idempotency.IdempotencyMismatch: (409, "IDEMPOTENCY_MISMATCH", "This key was used with a different request."),
         RateLimited: (429, "RATE_LIMITED", "Too many requests. Try again after the indicated delay."),
-        RateLimitUnavailable: (503, "RATE_LIMIT_UNAVAILABLE", "Authentication is temporarily unavailable."),
+        RateLimitUnavailable: (503, "RATE_LIMIT_UNAVAILABLE", "This operation is temporarily unavailable."),
+        IntakeUnavailable: (503, "COPILOT_INTAKE_UNAVAILABLE",
+                            "Copilot could not process your request. Try again or open the manual RFQ form."),
         inventory_service.ItemNotFound: (404, "ITEM_NOT_FOUND", "The item was not found."),
         inventory_service.InvalidSpecs: (422, "INVALID_ITEM_SPECS", "Use a valid category and its declared specifications."),
         inventory_service.InvalidQuantity: (422, "INVALID_QUANTITY", "Check the quantity, sign, unit, and precision."),
@@ -132,12 +142,16 @@ def create_app(settings: AuthSettings | None = None) -> FastAPI:
         "ITEM_NOT_FOUND": errors[inventory_service.ItemNotFound],
         "INVALID_RFQ_TERMS": errors[procurement_service.InvalidRequestTerms],
         "APPROVAL_UNAVAILABLE": (404, "APPROVAL_UNAVAILABLE", "The approval was not found."),
+        "MESSAGE_CURSOR_UNAVAILABLE": (404, "MESSAGE_CURSOR_UNAVAILABLE", "The message cursor is unavailable."),
         "SESSION_UNAVAILABLE": (404, "SESSION_UNAVAILABLE", "The session is unavailable."),
         "APPROVAL_USED": (409, "APPROVAL_USED", "The buyer has already decided this proposal."),
         "APPROVAL_EXPIRED": (410, "APPROVAL_EXPIRED", "The approval has expired."),
         "APPROVAL_MISMATCH": (409, "APPROVAL_MISMATCH", "Review the exact proposal before deciding."),
         "APPROVAL_STALE": (409, "APPROVAL_STALE", "The RFQ inputs changed. Request a new proposal."),
         "APPROVAL_REQUIRED": (403, "APPROVAL_REQUIRED", "Buyer approval is required."),
+        "COPILOT_TURN_IN_FLIGHT": (409, "COPILOT_TURN_IN_FLIGHT", "A Copilot turn is already in progress. Try again."),
+        "COPILOT_BUDGET_EXHAUSTED": (409, "COPILOT_BUDGET_EXHAUSTED",
+                                     "This Copilot session has reached its budget."),
         "TOOL_LIMIT": (409, "TOOL_LIMIT", "The turn reached its tool call limit."),
         "UNKNOWN_TOOL": (422, "UNKNOWN_TOOL", "This tool is unavailable."),
     }
@@ -145,10 +159,12 @@ def create_app(settings: AuthSettings | None = None) -> FastAPI:
     async def error_response(_request: Request, exc: Exception) -> JSONResponse:
         status_code, code, message = copilot_errors[exc.code] if isinstance(exc, Refusal) else errors[type(exc)]
         headers = {"WWW-Authenticate": "Bearer"} if status_code == 401 else {}
+        details = {}
         if isinstance(exc, RateLimited):
             headers["Retry-After"] = str(exc.retry_after)
+            details["retry_after"] = exc.retry_after
         return JSONResponse(
-            {"error": {"code": code, "message": message, "details": {}, "trace_id": trace_id.get()}},
+            {"error": {"code": code, "message": message, "details": details, "trace_id": trace_id.get()}},
             status_code=status_code,
             headers=headers,
         )

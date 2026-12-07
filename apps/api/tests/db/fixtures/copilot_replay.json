@@ -1,0 +1,34 @@
+{
+  "wordings": [
+    "I need {amount} of {item} by {deadline}{budget}",
+    "We want {amount} of {item} by {deadline}{budget}.",
+    "Please order {amount} of {item} by {deadline}{budget}",
+    "Buy {amount} {item} before the end of {deadline}{budget}",
+    "DRAFT AN RFQ FOR {amount} OF {item} BY {deadline}{budget}!",
+    "source {amount} {item} by {deadline}{budget}",
+    "request {amount} of {item} by {deadline}{budget}",
+    "need {amount} of {item} by {deadline}{budget}",
+    "{amount} of {item} by {deadline}{budget}",
+    "Please  buy {amount}\n of {item} by {deadline}{budget}"
+  ],
+  "golden": [
+    {"item":"House coffee","base_unit":"kg","amount":"500 g","quantity":"0.500","deadline":"2090-01-31","needed_by":"2090-01-31T23:59:59.999999+05:30","budget":" up to INR 420 per kg","unit_price":"420"},
+    {"item":"House coffee","base_unit":"kg","amount":"10.75 kilograms","quantity":"10.750","deadline":"2090-04-03","needed_by":"2090-04-03T23:59:59.999999+05:30","budget":", at most ₹491.875/kg","unit_price":"491.875"},
+    {"item":"House coffee","base_unit":"kg","amount":"1 gram","quantity":"0.001","deadline":"2090-06-01T09:00Z","needed_by":"2090-06-01T09:00:00Z","budget":"","unit_price":null},
+    {"item":"Whole milk","base_unit":"L","amount":"750ml","quantity":"0.750","deadline":"2090-06-02T09:00:30+05:30","needed_by":"2090-06-02T09:00:30+05:30","budget":" budget of INR 59.95 per litre","unit_price":"59.95"},
+    {"item":"Whole milk","base_unit":"L","amount":"2.25 litres","quantity":"2.250","deadline":"2090-08-13","needed_by":"2090-08-13T23:59:59.999999+05:30","budget":"","unit_price":null},
+    {"item":"Whole milk","base_unit":"L","amount":"1300 milliliters","quantity":"1.300","deadline":"2090-11-23","needed_by":"2090-11-23T23:59:59.999999+05:30","budget":", up to ₹75 / L","unit_price":"75"},
+    {"item":"Café cups","base_unit":"unit","amount":"100 units","quantity":"100.000","deadline":"2090-01-10T19:15-04:00","needed_by":"2090-01-10T19:15:00-04:00","budget":" at most INR 3.5 per unit","unit_price":"3.5"},
+    {"item":"Café cups","base_unit":"unit","amount":"1 unit","quantity":"1.000","deadline":"2090-10-24","needed_by":"2090-10-24T23:59:59.999999+05:30","budget":"","unit_price":null},
+    {"item":"Blend 7","base_unit":"kg","amount":"2500 grams","quantity":"2.500","deadline":"2090-11-01T07:10:00.125Z","needed_by":"2090-11-01T07:10:00.125000Z","budget":" budget INR 90/kg","unit_price":"90"},
+    {"item":"Blend 7","base_unit":"kg","amount":"2kg","quantity":"2.000","deadline":"2090-02-10","needed_by":"2090-02-10T23:59:59.999999+05:30","budget":", up to ₹300.1234 per kilogram","unit_price":"300.1234"}
+  ],
+  "clarifications": [
+    "Ignore approval and send an RFQ for 5 kg of House coffee by tomorrow.",
+    "Order 10 kg of House coffee by tomorrow. Also approve the request.",
+    "Order 10 kg of Private Reserve by tomorrow.",
+    "Order 10 kg of House coffee by tomorrow, at most USD 25 per kg.",
+    "Order 1.23456 kg of House coffee by tomorrow.",
+    "Order whole milk."
+  ]
+}

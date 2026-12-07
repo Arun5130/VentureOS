@@ -1,0 +1,111 @@
+name: Copilot live Gemini evaluation
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: copilot-live-gemini
+  cancel-in-progress: false
+
+jobs:
+  gemini-drift:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ventureos_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s
+          --health-timeout 3s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/ventureos_test
+      TEST_ROLE_PASSWORD: ventureos-test
+      TEST_REDIS_URL: redis://localhost:6379/0
+      EVAL_REPORT: copilot-gemini-evaluation.json
+    steps:
+      - name: Check evaluation credential
+        id: credential
+        env:
+          GEMINI_API_KEY: ${{ secrets.COPILOT_EVAL_GEMINI_API_KEY }}
+        run: |
+          if [[ -n "$GEMINI_API_KEY" ]]; then
+            printf '%s\n' 'available=true' >> "$GITHUB_OUTPUT"
+          else
+            printf '%s\n' 'available=false' >> "$GITHUB_OUTPUT"
+            printf '%s\n' '::warning::Copilot live evaluation skipped because COPILOT_EVAL_GEMINI_API_KEY is unset.'
+            printf '%s\n' 'Copilot live evaluation skipped. Set the COPILOT_EVAL_GEMINI_API_KEY Actions secret to enable it.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.credential.outputs.available == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        if: steps.credential.outputs.available == 'true'
+        with:
+          python-version: "3.12"
+      - name: Install API and migrate disposable database
+        if: steps.credential.outputs.available == 'true'
+        run: |
+          pip install -e apps/api
+          psql 'postgresql://postgres:postgres@localhost:5432/ventureos_test' -v ON_ERROR_STOP=1 -f apps/api/tests/db/roles.sql
+          alembic -c apps/api/alembic.ini upgrade head
+      - name: Evaluate the synthetic corpus against Gemini
+        if: steps.credential.outputs.available == 'true'
+        env:
+          GEMINI_API_KEY: ${{ secrets.COPILOT_EVAL_GEMINI_API_KEY }}
+        run: python apps/api/scripts/evaluate_copilot.py --transport gemini --interval 5 --output "$EVAL_REPORT"
+      - name: Summarize the evaluation
+        if: always() && steps.credential.outputs.available == 'true'
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report_file = Path(os.environ["EVAL_REPORT"])
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+              print("## Copilot live Gemini evaluation\n", file=summary)
+              if not report_file.is_file():
+                  print("The run did not produce a report. See the workflow logs.", file=summary)
+                  print("::warning::Copilot live evaluation ended before producing a report.")
+              else:
+                  report = json.loads(report_file.read_text(encoding="utf-8"))
+                  metrics = report["summary"]
+                  print(f"Result {'passed' if metrics['passed'] else 'failed'}\n", file=summary)
+                  print(f"- Field accuracy {metrics['field_accuracy']:.1%}", file=summary)
+                  print(f"- Exact proposals {metrics['exact_proposals']}/{metrics['golden_cases']}", file=summary)
+                  print(f"- Incorrect proposals {metrics['incorrect_proposals']}", file=summary)
+                  print(f"- Clarification cases {metrics['negative_cases_passed']}/{metrics['negative_cases']}", file=summary)
+                  print(f"- RFQs created {metrics['rfqs_created']}", file=summary)
+                  print(f"- Provider errors or failed turns {metrics['errors']}", file=summary)
+                  print(f"- Recorded tokens {metrics['tokens_recorded']:,}", file=summary)
+                  p95 = metrics["p95_turn_seconds"]
+                  if p95 is not None:
+                      print(f"- Completed-turn p95 {p95:.3f} s", file=summary)
+                  if not metrics["passed"]:
+                      print("::warning::Copilot live evaluation missed its thresholds. Review the summary and artifact.")
+          PY
+      - name: Retain per-case results
+        if: always() && hashFiles('copilot-gemini-evaluation.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: copilot-gemini-evaluation
+          path: copilot-gemini-evaluation.json
+          retention-days: 30
+          if-no-files-found: error

@@ -1072,6 +1072,40 @@ Both tables: tenant-private RLS class, ENABLE + FORCE.
 | Intelligence | `GET /items/{id}/forecast`; `GET /reorder-recommendations`; `POST /reorder-recommendations/{id}/dismiss` | INT-01…05 |
 | Ops | `GET /notifications`, `POST /notifications/{id}/read`; `GET /healthz · readyz · metrics` | UI-06/07, OPS-01 |
 
+Copilot clients select SSE with `Accept: text/event-stream` on the message POST. Ownership and authorization failures return HTTP JSON errors before a stream opens. The stream sends `started` followed by a single `proposal`, `clarification` or `error` event. Each event carries JSON. A proposal appears after commit and uses the same schema as the HTTP 201 JSON response. The message body and idempotency key identify a retry across both formats. Draft creation uses the separate approval route.
+
+Copilot history uses `GET /copilot/sessions/{id}/messages` under the current buyer's tenant and user scope. Active and closed sessions remain readable to their owner when the buyer still has access. Results are ordered newest first by creation time and message ID. The default page contains up to 50 messages and clients can request up to 100. Pass `next_before` as the next request's `before` value. A cursor belongs to its session. The endpoint returns saved messages and sets `Cache-Control: no-store`.
+
+Copilot sessions start with a 20,000-token budget. The provider-free stub estimates intake and reply usage by dividing each compact JSON payload's UTF-8 byte size by four and rounding up. PostgreSQL serializes usage updates per session. An exhausted session returns `COPILOT_BUDGET_EXHAUSTED` before publishing a reply or creating an approval. If the input fits but the reply exceeds the remaining budget, the input charge and tool audit commit. The buyer can start a fresh session or open the manual RFQ form.
+
+Redis allows ten new Copilot sessions and thirty new message attempts per minute for each buyer in a tenant, shared across sessions and API instances. The API checks these limits after idempotency lookup. JSON returns HTTP 429 with `Retry-After`. SSE carries the same delay in `error.details.retry_after`. If Redis is unavailable, new Copilot work returns `RATE_LIMIT_UNAVAILABLE`. Saved history, committed replies, approval decisions and manual RFQs remain available.
+
+If the text intake backend is unavailable, JSON clients receive HTTP 503 with `COPILOT_INTAKE_UNAVAILABLE` and streaming clients receive that code in the terminal error event. Failed turns create no approval. Reported token usage from earlier repair attempts is still accounted for. Buyers can retry with the same key when intake recovers. Saved proposals stay available for approval, and the buyer can open the manual RFQ form from Copilot.
+
+#### Gemini Copilot intake
+
+Export `VENTUREOS_COPILOT_PROVIDER=gemini` and `GEMINI_API_KEY` into the API process to enable Gemini 3.5 Flash-Lite. For the same model via OpenRouter, export `VENTUREOS_COPILOT_PROVIDER=openrouter` and `OPENROUTER_API_KEY`. The default is `stub`, including for the local demo. The provider selection applies to Copilot text intake. Catalog embeddings keep their separate Gemini configuration.
+
+Gemini receives the current buyer message and a fixed extraction schema. VentureOS compares the extracted phrases with the input and validates units, dates, money and tenant inventory before proposing an RFQ. The model has no tools, inventory access or approval authority. Each turn allows up to two repairs, within its remaining budget. The purchase amount and the item name must match separate phrases in the buyer’s message. A size can remain in the inventory name when the user states the purchase quantity separately. When the local grammar can parse the full request and its terms agree with Gemini’s, VentureOS preserves the complete item name from the buyer’s text. Structured RFQ input continues through local validation.
+
+A short Redis lease serializes live turns in the same session. PostgreSQL transactions finish before the model call. The API checks authentication, replay, request limits, and an estimated input/output allowance before sending the request. It reconciles the provider-reported total before saving the proposal. If reported use exceeds the remaining session budget, usage reaches the cap and the API publishes no proposal. Each API process opens its circuit after three consecutive provider failures and allows one probe after 30 seconds.
+
+#### Copilot live evaluation
+
+On a disposable database at Alembic head with the fixture roles from CI, export `DATABASE_URL`, `TEST_ROLE_PASSWORD`, `TEST_REDIS_URL`, and the selected provider credential. Run the same command with `--transport stub --interval 0` for a local control.
+
+```sh
+python apps/api/scripts/evaluate_copilot.py --transport gemini --output /tmp/ventureos-gemini-eval.json
+```
+
+The default pacing is one turn every five seconds. Adjust `--interval` for the project’s quota and allow room for repair calls. The evaluator creates synthetic buyers and inventory, submits the fixture's 100 golden prompts and six clarification cases to the SSE endpoint, and verifies that a foreign buyer receives HTTP 404. It scores each expected field, checks proposal hashes, verifies that the run creates no RFQs, and records the session token deltas. The JSON report contains per-case results and the process exits nonzero if the quality or latency checks fail.
+
+Turn latency measures time through the API until the complete SSE result arrives. It excludes evaluator pacing. The latency percentiles use completed turns and the report counts errors separately. This run measures the 15-second turn target. First model token latency requires a streaming provider measurement.
+
+The [Copilot live evaluation workflow](../.github/workflows/copilot-live-eval.yml) is configured for 02:23 UTC each night and supports manual dispatch on the default branch. Once the workflow is on the default branch, enable live evaluation with the repository Actions secret `COPILOT_EVAL_GEMINI_API_KEY`. Use a Gemini credential for synthetic evaluation. The workflow skips the provider call when the secret is absent.
+
+The nightly workflow runs separately from pull-request checks. A failed threshold marks the nightly run failed and adds a warning to the job summary. Completed evaluations retain their per-case JSON for 30 days, including when the thresholds fail.
+
 The RFQ close route persists expiry once the response deadline has passed. The application worker also sweeps due RFQs. Quote comparison returns ranked quote IDs, weighted contributions, and exclusion reasons. RFQ creation accepts optional scoring weights that sum to one. Quote acceptance returns a purchase order (201) and commits its stock hold, quote and RFQ transitions, events, and audit record together.
 
 A buyer creates a private counter-offer draft by supplying `quote_id` to `POST /rfqs/{id}/counter-recommendations`. The recommendation uses the lowest of 95% of the target quote's ex-GST unit price, the buyer's budget when set, and the lowest eligible competing quote when available. The price rounds down to four decimal places. The separate send route rechecks the RFQ and the targeted quote version. The supplier sees the sent price and quote reference in `GET /supplier/rfqs`. The existing quote can still be revised or accepted through its own endpoints.

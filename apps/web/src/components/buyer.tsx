@@ -119,12 +119,15 @@ export function Search({ categories, selected, toggle, start }: {
   </div>;
 }
 
-export function Requests({ selected, clear, openOrders }: { selected: Product[]; clear: () => void; openOrders: () => void }) {
-  const [rfqId, setRfqId] = useState("");
+export function Requests({ initialId, selected, clear, openOrders }: { initialId: string; selected: Product[]; clear: () => void; openOrders: () => void }) {
+  const [rfqId, setRfqId] = useState(initialId);
   const [offset, setOffset] = useState(0);
   const items = useLoad(async () => checked(await api.GET("/items")), []);
   const requests = useLoad(async () => checked(await api.GET("/rfqs", { params: { query: { offset } } })), [offset]);
+  const detail = rfqId && <RequestDetail key={rfqId} id={rfqId} selected={selected}
+    clear={clear} changed={requests.reload} openOrders={openOrders} />;
   return <div className="stack">
+    {initialId && detail}
     <Section title="Create request for quotation">
       {!items.value ? <Loading error={items.error} /> : items.value.length === 0 ? <p className="muted">Add an inventory item before creating a request.</p> :
         <Form label={selected.length ? "Create and invite" : "Save draft"} submit={async (values) => {
@@ -162,7 +165,7 @@ export function Requests({ selected, clear, openOrders }: { selected: Product[];
         </div>)}
       <Pager length={requests.value?.length} offset={offset} set={setOffset} />
     </Section>
-    {rfqId && <RequestDetail key={rfqId} id={rfqId} selected={selected} clear={clear} changed={requests.reload} openOrders={openOrders} />}
+    {!initialId && detail}
   </div>;
 }
 

@@ -128,3 +128,14 @@ details.row-detail > summary > :first-child { flex: 1; }
   .list-row > :first-child { flex-basis: 100%; min-width: 0; }
   .row-detail > summary { flex-wrap: wrap; }
 }
+
+.copilot-intake { max-width: 49rem; }
+.copilot-intake > * + * { margin-top: .9rem; }
+.copilot-intake > .text-button { display: block; }
+.proposal-dialog { width: min(38rem, calc(100% - 2rem)); max-height: 88dvh; margin: auto; color: var(--ink); }
+.proposal-dialog::backdrop { background: rgb(16 33 48 / .5); }
+.proposal-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: .7rem; background: #f0f5fb; }
+.proposal-terms { display: grid; grid-template-columns: minmax(6rem, auto) minmax(0, 1fr); gap: .45rem 1rem; margin: 1rem 0; }
+.proposal-term { display: contents; }
+.proposal-terms dt { color: var(--muted); }
+.proposal-terms dd { margin: 0; overflow-wrap: anywhere; }

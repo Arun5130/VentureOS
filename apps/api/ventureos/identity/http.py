@@ -20,6 +20,7 @@ REFRESH_COOKIE = "ventureos_refresh"
 CSRF_COOKIE = "ventureos_csrf"
 REFRESH_PATH = "/api/auth"
 ACCESS_LIFETIME = timedelta(minutes=10)
+MAX_ISSUED_AT_SKEW = timedelta(seconds=30)
 ISSUER = "ventureos"
 AUDIENCE = "ventureos-api"
 
@@ -197,8 +198,13 @@ def access_principal(
             algorithms=["HS256"],
             audience=AUDIENCE,
             issuer=ISSUER,
-            options={"require": ["sub", "exp", "iat", "role", "jti", "iss", "aud"]},
+            # Check iat separately so clock skew cannot extend exp or advance nbf.
+            options={"require": ["sub", "exp", "iat", "role", "jti", "iss", "aud"], "verify_iat": False},
         )
+        issued_at = payload["iat"]
+        latest_issued_at = (datetime.now(UTC) + MAX_ISSUED_AT_SKEW).timestamp()
+        if type(issued_at) is not int or issued_at > latest_issued_at:
+            raise sessions.InvalidSession
         user_id = UUID(payload["sub"])
         tenant = payload["tenant_id"]
         tenant_id = UUID(tenant) if tenant is not None else None

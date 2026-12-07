@@ -6,19 +6,21 @@ import { useEffect, useState } from "react";
 import { api, checked, mutation, session, signOut, switchTenant, type Model } from "../lib/api";
 import { Inventory, Requests, Search } from "./buyer";
 import { Catalog, SupplierRequests } from "./supplier";
+import { Copilot } from "./copilot";
 import { Orders } from "./orders";
 import { Action, Form, Loading, Status, amount, date, shortId, text, useLoad } from "./ui";
 
 type Mode = "buyer" | "supplier";
-type View = "Overview" | "Inventory" | "Search" | "Requests" | "Orders" | "Catalog" | "Notifications" | "Team";
+type View = "Copilot" | "Overview" | "Inventory" | "Search" | "Requests" | "Orders" | "Catalog" | "Notifications" | "Team";
 type Product = Model<"MarketplaceProduct">;
 
-const buyerViews: View[] = ["Overview", "Inventory", "Search", "Requests", "Orders"];
+const buyerViews: View[] = ["Overview", "Inventory", "Search", "Copilot", "Requests", "Orders"];
 const supplierViews: View[] = ["Overview", "Catalog", "Requests", "Orders"];
 
 export function Workspace({ mode }: { mode: Mode }) {
   const router = useRouter();
   const [view, setView] = useState<View>("Overview");
+  const [requestId, setRequestId] = useState("");
   const [selected, setSelected] = useState<Product[]>([]);
   const [tenantRevision, setTenantRevision] = useState(0);
   const scope = useLoad(async () => {
@@ -44,7 +46,8 @@ export function Workspace({ mode }: { mode: Mode }) {
   const tenantId = profile.tenant_id;
   if (!tenantId) return <main className="gate"><p>Select a tenant account to open a procurement workspace.</p><Link href="/">Sign in</Link></main>;
 
-  function navigate(destination: View) {
+  function navigate(destination: View, id = "") {
+    setRequestId(id);
     setView(destination);
     window.scrollTo({ top: 0, behavior: "instant" });
   }
@@ -83,13 +86,14 @@ export function Workspace({ mode }: { mode: Mode }) {
           {alternate && <Link href={mode === "buyer" ? "/supplier" : "/buyer"}>Open your workspace</Link>}</section> :
           <>
             {view === "Overview" && <Overview mode={mode} navigate={navigate} />}
+            {mode === "buyer" && view === "Copilot" && <Copilot openRequests={id => navigate("Requests", id)} />}
             {view === "Inventory" && <Inventory categories={categories} />}
             {view === "Search" && <Search categories={categories} selected={selected} toggle={(product) => setSelected((previous) =>
               previous.some((row) => row.supplier_tenant_id === product.supplier_tenant_id)
                 ? previous.filter((row) => row.supplier_tenant_id !== product.supplier_tenant_id) : [...previous, product],
             )} start={() => navigate("Requests")} />}
             {view === "Requests" && (mode === "buyer"
-              ? <Requests selected={selected} clear={() => setSelected([])} openOrders={() => navigate("Orders")} />
+              ? <Requests initialId={requestId} selected={selected} clear={() => setSelected([])} openOrders={() => navigate("Orders")} />
               : <SupplierRequests />)}
             {view === "Catalog" && <Catalog categories={categories} />}
             {view === "Orders" && <Orders mode={mode} tenantId={tenantId} />}

@@ -352,7 +352,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Read History
+         * @description List the buyer's saved session messages from newest to oldest.
+         */
+        get: operations["read_history_copilot_sessions__session_id__messages_get"];
         put?: never;
         /** Request Draft */
         post: operations["request_draft_copilot_sessions__session_id__messages_post"];
@@ -1071,6 +1075,11 @@ export interface components {
                 "registered_phone" | "verified_business_contact" | "in_person"
             ];
         };
+        /** BuyerMessage */
+        BuyerMessage: {
+            /** Text */
+            text: string;
+        };
         /** BuyerRfq */
         BuyerRfq: {
             /** Accepted Quote Id */
@@ -1179,6 +1188,17 @@ export interface components {
             critical: boolean;
             /** Key */
             key: string;
+        };
+        /** Clarification */
+        Clarification: {
+            /** Question */
+            question: string;
+            /**
+             * Status
+             * @default clarification_required
+             * @constant
+             */
+            status: "clarification_required";
         };
         /** CounterRecommendation */
         CounterRecommendation: {
@@ -1300,6 +1320,34 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** HistoryMessage */
+        HistoryMessage: {
+            /** Content */
+            content: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            payload: components["schemas"]["JsonValue"];
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "user" | "assistant" | "tool";
+        };
+        /** HistoryPage */
+        HistoryPage: {
+            /** Messages */
+            messages: components["schemas"]["HistoryMessage"][];
+            /** Next Before */
+            next_before: string | null;
         };
         /** Invitations */
         Invitations: {
@@ -1444,6 +1492,7 @@ export interface components {
              */
             user_id: string;
         };
+        JsonValue: unknown;
         /** LinkResponse */
         LinkResponse: {
             /**
@@ -3024,6 +3073,56 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description The buyer's Copilot request window is full. */
+            429: {
+                headers: {
+                    /** @description Seconds until the window resets. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Copilot could not check the Redis request limit. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    read_history_copilot_sessions__session_id__messages_get: {
+        parameters: {
+            query?: {
+                before?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HistoryPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     request_draft_copilot_sessions__session_id__messages_post: {
@@ -3039,18 +3138,34 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["RfqCreate"];
+                "application/json": components["schemas"]["RfqCreate"] | components["schemas"]["BuyerMessage"];
             };
         };
         responses: {
+            /** @description With Accept: text/event-stream, emits started and one terminal event. Proposal and clarification use the same models as the JSON response. Errors after the stream starts use an error event with the API error body. Throttling includes the delay in details.retry_after. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
             /** @description Successful Response */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Proposal"];
+                    "application/json": components["schemas"]["Proposal"] | components["schemas"]["Clarification"];
                 };
+            };
+            /** @description Session budget exhausted, turn in progress, or idempotency conflict. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -3060,6 +3175,22 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description The buyer's Copilot request window is full. */
+            429: {
+                headers: {
+                    /** @description Seconds until the window resets. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Copilot intake or the Redis request limit is temporarily unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

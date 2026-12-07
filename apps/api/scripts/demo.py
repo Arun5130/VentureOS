@@ -252,6 +252,7 @@ def main() -> None:
     args = parser.parse_args()
     os.environ["DATABASE_URL"] = MIGRATOR_DSN.replace("postgresql://", "postgresql+psycopg://", 1)
     os.environ.pop("GEMINI_API_KEY", None)
+    os.environ["VENTUREOS_COPILOT_PROVIDER"] = "stub"
 
     config = settings()
     with connect(MIGRATOR_DSN, autocommit=True) as db:

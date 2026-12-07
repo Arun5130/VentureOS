@@ -5,13 +5,13 @@ export type Model<K extends keyof components["schemas"]> = components["schemas"]
 type Access = Model<"AccessResponse">;
 
 export class ApiError extends Error {
-  constructor(message: string, public readonly status: number) { super(message); }
+  constructor(message: string, public readonly status: number, public readonly code?: string) { super(message); }
 }
 
 export async function checked<T>(result: { data?: T; error?: unknown; response: Response }): Promise<T> {
   if (result.response.ok) return result.data as T;
-  const body = result.error as { error?: { message?: string }; detail?: { msg: string }[] } | undefined;
-  throw new ApiError(body?.error?.message ?? body?.detail?.[0]?.msg ?? "The request could not be completed.", result.response.status);
+  const body = result.error as { error?: { message?: string; code?: string }; detail?: { msg: string }[] } | undefined;
+  throw new ApiError(body?.error?.message ?? body?.detail?.[0]?.msg ?? "The request could not be completed.", result.response.status, body?.error?.code);
 }
 
 let access: Access | undefined;

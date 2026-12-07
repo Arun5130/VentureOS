@@ -1,10 +1,13 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import UTC, datetime
 from hashlib import sha256
 
+import jwt
 from fastapi.testclient import TestClient
 from uuid6 import uuid7
 
+from ventureos.identity import http as identity_http
 from ventureos.identity.http import CSRF_COOKIE, REFRESH_COOKIE
 from ventureos.identity.service import Registration, signup
 
@@ -220,3 +223,26 @@ def test_switch_requires_matching_bearer_and_refresh_account(browser):
     assert response.status_code == 401
     refresh = browser.post(f"{AUTH}/refresh", headers=csrf_header(browser))
     assert refresh.json()["user_id"] == second.json()["user_id"]
+
+
+def test_access_token_issued_at_skew_preserves_validity_boundaries(browser, browser_settings, monkeypatch):
+    _, registered = register(browser)
+    token = registered.json()["access_token"]
+    claims = jwt.decode(token, browser_settings.jwt_secret, algorithms=["HS256"], audience=identity_http.AUDIENCE,
+                        options={"verify_iat": False})
+    issued = claims["iat"]
+
+    # Put the verifier exactly thirty seconds behind the real signup issuer.
+    class VerifierClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(issued - 30, tz=tz or UTC)
+
+    monkeypatch.setattr(identity_http, "datetime", VerifierClock)
+    monkeypatch.setattr(jwt.api_jwt, "datetime", VerifierClock)
+    assert browser.get(f"{AUTH}/me", headers=auth_header(registered)).status_code == 200
+    for changes in ({"iat": issued + 1}, {"iat": "invalid"}, {"iat": True},
+                    {"iat": issued - 60, "exp": issued - 30}, {"nbf": issued - 29}):
+        invalid = jwt.encode(claims | changes, browser_settings.jwt_secret, algorithm="HS256")
+        response = browser.get(f"{AUTH}/me", headers={"Authorization": f"Bearer {invalid}"})
+        assert response.status_code == 401, changes
