@@ -9,21 +9,25 @@ from random import Random
 from secrets import token_hex
 from threading import Event, Thread
 from uuid import NAMESPACE_URL, uuid4, uuid5
+from zoneinfo import ZoneInfo
 
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 from psycopg import Connection, connect
 import uvicorn
+from uuid6 import uuid7
 
 from ventureos.fairmatch import service as fairmatch
 from ventureos.identity.http import AuthSettings
-from ventureos.identity.service import Registration, signup
+from ventureos.identity.service import Registration, hash_password, signup
+from ventureos.intelligence.forecasting import week_start
 from ventureos.main import create_app
 from ventureos.platform.worker import run
 from ventureos.worker import subscriptions_for, sweep
 
 DEMO_PASSWORD = "ventureos-local-demo-password"
+DEMO_ADMIN_EMAIL = "demo-admin@example.com"
 DEMO_DB = "127.0.0.1:55436/ventureos_demo"
 MIGRATOR_DSN = f"postgresql://postgres:ventureos-demo-db@{DEMO_DB}"
 WORKER_DSN = f"postgresql://app_worker:ventureos-test@{DEMO_DB}"
@@ -90,6 +94,20 @@ def ensure_account(db: Connection, auth: Connection, index: int, *, supply: bool
     return email
 
 
+def ensure_platform_admin(db: Connection) -> None:
+    with db.transaction():
+        db.execute("""
+            INSERT INTO users (id, email, password_hash, display_name, is_platform_admin)
+            VALUES (%s, %s, %s, %s, true) ON CONFLICT (email) DO NOTHING
+        """, (uuid7(), DEMO_ADMIN_EMAIL, hash_password(DEMO_PASSWORD), "Demo Platform Administrator"))
+        account = db.execute("""
+            SELECT u.is_platform_admin, EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id)
+            FROM users u WHERE u.email = %s
+        """, (DEMO_ADMIN_EMAIL,)).fetchone()
+        if account != (True, False):
+            raise RuntimeError(f"Demo account {DEMO_ADMIN_EMAIL} must be a tenantless platform administrator")
+
+
 def request(
     client: TestClient, method: str, path: str, status: int, *,
     actor: dict | None = None, fixture: str | None = None, **kwargs,
@@ -120,17 +138,25 @@ def daily_consumption(category: Category, random: Random):
         yield day, amount
 
 
-def seed_cafe(client: TestClient, actor: dict, index: int, category: Category, random: Random) -> dict:
-    item = request(
-        client, "POST", "/items", 201, actor=actor, fixture=f"cafe/{index}/item",
+def seed_item(client: TestClient, actor: dict, category: Category, fixture: str) -> dict:
+    return request(
+        client, "POST", "/items", 201, actor=actor, fixture=fixture,
         json={
             "name": category.product_name, "category_code": category.code, "base_unit": category.unit,
             "specs": {category.spec_key: category.specs[0]}, "reorder_threshold": "8",
         },
     )
+
+
+def seed_cafe(client: TestClient, actor: dict, index: int, category: Category, random: Random) -> dict:
+    item = seed_item(client, actor, category, f"cafe/{index}/item")
+    history = list(daily_consumption(category, random))
+    # Keep the legacy random sequence for Cafés 02–10. Café 01 now gets rolling weekly demand.
+    if index == 1:
+        return item
     lines = ["item_id,occurred_at,quantity,unit"]
     total = Decimal(0)
-    for day, amount in daily_consumption(category, random):
+    for day, amount in history:
         total += amount
         lines.append(f"{item['id']},{day.isoformat()},{amount},{category.unit}")
 
@@ -145,6 +171,48 @@ def seed_cafe(client: TestClient, actor: dict, index: int, category: Category, r
     if (imported["imported"], imported["rejected"]) != (HISTORY_DAYS, 0):
         raise RuntimeError(f"Café {index:02d} did not import its complete consumption history")
     return item
+
+
+def seed_planning_week(client: TestClient, actor: dict, item: dict, week: date, quantity: Decimal) -> None:
+    fixture = f"cafe/1/planning/{item['id']}/{week.isoformat()}"
+    unit = item["base_unit"]
+    path = f"/items/{item['id']}/movements"
+    # Offset the backfill without resetting receipts or consumption entered by a demo user.
+    request(client, "POST", path, 201, actor=actor, fixture=f"{fixture}/receipt", json={
+        "kind": "receipt", "unit": unit, "quantity": str(quantity), "note": "Demo weekly replenishment",
+    })
+    sunday = week + timedelta(days=6)
+    content = f"item_id,occurred_at,quantity,unit\n{item['id']},{sunday.isoformat()},{quantity},{unit}\n"
+    result = request(client, "POST", "/items/import-csv", 200, actor=actor, fixture=f"{fixture}/consumption",
+                     headers={"Content-Type": "text/csv"}, content=content.encode())
+    if (result["imported"], result["rejected"]) != (1, 0):
+        raise RuntimeError(f"Could not seed {item['name']} consumption for {week}")
+
+
+def seed_planning_history(db: Connection, client: TestClient, actor: dict, coffee: dict) -> None:
+    timezone, = db.execute("SELECT timezone FROM tenants WHERE id = %s", (actor["tenant_id"],)).fetchone()
+    tz = ZoneInfo(timezone)
+    cutoff = week_start(datetime.now(tz).date())
+    milk = seed_item(client, actor, MILK, "cafe/1/planning/milk")
+    cups = seed_item(client, actor, CUPS, "cafe/1/planning/cups")
+    for item, reserve in ((milk, "4"), (cups, "90")):
+        request(client, "POST", f"/items/{item['id']}/movements", 201, actor=actor,
+                fixture=f"cafe/1/planning/{item['id']}/opening", json={
+                    "kind": "receipt", "unit": item["base_unit"], "quantity": reserve, "note": "Demo opening position",
+                })
+
+    # Use a calendar-anchored pattern so overlapping weeks replay the same payload on later runs.
+    demand_factors = (96, 99, 103, 108, 105, 100, 95, 93, 98, 102)
+    for offset in range(10, 0, -1):
+        week = cutoff - timedelta(weeks=offset)
+        factor = demand_factors[(week.toordinal() // 7) % len(demand_factors)]
+        for item, weekly_demand in ((coffee, 24), (milk, 45)):
+            seed_planning_week(client, actor, item, week, Decimal(weekly_demand * factor).scaleb(-2))
+
+    # Anchor the sparse example to item creation so it stays at two observed weeks on reruns.
+    cups_start = week_start(datetime.fromisoformat(cups["created_at"]).astimezone(tz).date())
+    seed_planning_week(client, actor, cups, cups_start - timedelta(weeks=2), Decimal(82))
+    seed_planning_week(client, actor, cups, cups_start - timedelta(weeks=1), Decimal(94))
 
 
 def seed_supplier(client: TestClient, actor: dict, index: int, category: Category) -> dict:
@@ -173,16 +241,19 @@ def seed_supplier(client: TestClient, actor: dict, index: int, category: Categor
 
 def seed(db: Connection, auth: Connection, client: TestClient) -> tuple[list, list]:
     random = Random(SEED)
+    ensure_platform_admin(db)
     seed_categories(db)
     cafes = []
     for index, category in enumerate(CAFE_CATEGORIES, start=1):
         buyer = login(client, ensure_account(db, auth, index, supply=False))
         cafes.append((buyer, seed_cafe(client, buyer, index, category, random)))
+    seed_planning_history(db, client, *cafes[0])
     suppliers = []
     for index, category in enumerate(SUPPLIER_CATEGORIES, start=1):
         supplier = login(client, ensure_account(db, auth, index, supply=True))
         suppliers.append((supplier, seed_supplier(client, supplier, index, category)))
-    print(f"Seed {SEED} ready. {len(cafes)} cafés, {len(suppliers)} suppliers, {HISTORY_DAYS} daily entries per café.", flush=True)
+    print(f"Seed {SEED} ready. {len(cafes)} cafés, {len(suppliers)} suppliers, {HISTORY_DAYS} daily entries each"
+          " for Cafés 02–10, plus Café 01 planning history.", flush=True)
     return cafes, suppliers
 
 

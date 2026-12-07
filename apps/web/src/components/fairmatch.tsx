@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError, checked, mutation, type Model } from "../lib/api";
 import { proposalHash } from "../lib/proposal-hash";
 import { Pager } from "./buyer";
-import { Action, Form, Loading, Status, amount, date, dateTime, future, localDateInput, money, shortId, text, useLoad } from "./ui";
+import { Action, Form, Loading, PayloadHash, Status, amount, date, dateTime, future, localDateInput, money, shortId, text, useLoad } from "./ui";
 
 type Review = Model<"PoolReview">;
 type PoolRfq = Model<"SupplierPoolRfq">;
@@ -164,7 +164,8 @@ function PoolReview({ proposal, onClose, onDecision, onStale }: {
     </details>
     <p className="muted">Every buyer must approve before orders are created. This review expires at {new Date(deadline).toLocaleString()}.</p>
     {problem && <p className="problem" role="alert">{problem}</p>}
-    <div className="inline">
+    <div className="inline approval-actions">
+      <PayloadHash value={proposal.payload_hash} />
       {expired && !pending.current ? <button onClick={onStale}>Return to pool</button> : <>
         <button className="primary" disabled={busy || pending.current?.action === "decline"} onClick={() => decide("approve")}>
           {pending.current?.action === "approve" ? "Retry approval" : "Approve my share"}

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { api, checked, mutation, session, signOut, switchTenant, type Model } from "../lib/api";
+import { api, ApiError, checked, mutation, session, signOut, switchTenant, type Model } from "../lib/api";
 import { Inventory, Requests, Search } from "./buyer";
 import { Catalog, SupplierRequests } from "./supplier";
 import { Copilot } from "./copilot";
@@ -69,7 +69,10 @@ export function Workspace({ mode }: { mode: Mode }) {
     </aside>
     <div className="main-pane">
       <header className="topbar">
-        <div><strong>{capabilities.name}</strong><small>{profile.role}</small></div>
+        <div className="tenant-context">
+          <div><strong>{capabilities.name}</strong><small>{profile.role}</small></div>
+          <span className="status isolation-badge">Tenant RLS Isolated</span>
+        </div>
         <div className="inline">
           {profile.memberships.length > 1 && <label className="compact">Tenant
             <select value={tenantId} onChange={async (event) => {
@@ -116,34 +119,88 @@ function Overview({ mode, navigate }: { mode: Mode; navigate: (view: View) => vo
   const buyer = mode === "buyer";
   const results = useLoad(async () => {
     if (buyer) {
-      const [items, low, orders] = await Promise.all([
-        api.GET("/items").then(checked), api.GET("/inventory/low-stock").then(checked), api.GET("/pos").then(checked),
+      const [low, orders] = await Promise.all([
+        api.GET("/inventory/low-stock").then(checked), api.GET("/pos").then(checked),
       ]);
-      return { cards: [{ name: "Inventory items", value: items.length }, { name: "Low stock", value: low.length }], low, orders };
+      return { cards: [], low, orders };
     }
     const [products, rfqs, orders] = await Promise.all([
       api.GET("/supplier/products").then(checked), api.GET("/supplier/rfqs").then(checked), api.GET("/pos").then(checked),
     ]);
     return { cards: [{ name: "Catalog products", value: products.length }, { name: "Open invitations", value: rfqs.filter((row) => row.status === "open").length }], low: [], orders };
   }, [mode]);
-  if (!results.value) return <Loading error={results.error} />;
   return <div className="stack">
+    {buyer && <BuyerSnapshot navigate={navigate} />}
     <section className="welcome"><div><h2>{buyer ? "Purchasing" : "Supplier operations"}</h2>
       <p>{buyer ? "Find suppliers and send a request for quotation." : "Review invitations and respond with a quote."}</p></div>
       <button className="primary" onClick={() => navigate(buyer ? "Search" : "Requests")}>{buyer ? "Search suppliers" : "Review requests"}</button>
     </section>
-    <div className="stat-grid">{results.value.cards.map((card) => <div className="stat panel" key={card.name}><span>{card.name}</span><strong>{card.value}</strong></div>)}</div>
-    {buyer && <section className="panel"><div className="section-line"><h2>Low stock</h2><button onClick={() => navigate("Inventory")}>View inventory</button></div>
-      {results.value.low.length === 0 ? <p className="muted">No items below their reorder threshold.</p> :
-        results.value.low.map((item) => <div className="list-row" key={item.id}><strong>{item.name}</strong><span>{amount(item.quantity)} {item.base_unit}</span></div>)}
-    </section>}
-    <section className="panel"><div className="section-line"><h2>Recent orders</h2><button onClick={() => navigate("Orders")}>View orders</button></div>
-      {results.value.orders.length === 0 ? <p className="muted">No purchase orders yet.</p> :
-        results.value.orders.slice(0, 5).map((order) => <div className="list-row" key={order.id}>
-          <strong>PO {shortId(order.id)}</strong><span>{date(order.created_at)}</span><Status value={order.status} />
-        </div>)}
-    </section>
+    {!results.value ? <Loading error={results.error} /> : <>
+      {!buyer && <div className="stat-grid">{results.value.cards.map((card) => <div className="stat panel" key={card.name}>
+        <span>{card.name}</span><strong>{card.value}</strong>
+      </div>)}</div>}
+      <div className={buyer ? "split" : undefined}>
+        {buyer && <section className="panel">
+          <div className="section-line"><h2>Low stock</h2><button onClick={() => navigate("Inventory")}>View inventory</button></div>
+          {results.value.low.length === 0 ? <p className="muted">No items below their reorder threshold.</p> :
+            results.value.low.map((item) => <div className="list-row" key={item.id}><strong>{item.name}</strong><span>{amount(item.quantity)} {item.base_unit}</span></div>)}
+        </section>}
+        <section className="panel">
+          <div className="section-line"><h2>Recent orders</h2><button onClick={() => navigate("Orders")}>View orders</button></div>
+          {results.value.orders.length === 0 ? <p className="muted">No purchase orders yet.</p> :
+            results.value.orders.slice(0, 5).map((order) => <div className="list-row" key={order.id}>
+              <strong>PO {shortId(order.id)}</strong><span>{date(order.created_at)}</span><Status value={order.status} />
+            </div>)}
+        </section>
+      </div>
+    </>}
   </div>;
+}
+
+async function readAllPages<T>(load: (query: { limit: number; offset: number }) => Promise<T[]>) {
+  const limit = 100;
+  const rows: T[] = [];
+  for (;;) {
+    const page = await load({ limit, offset: rows.length });
+    rows.push(...page);
+    if (page.length < limit) return rows;
+  }
+}
+
+function BuyerSnapshot({ navigate }: { navigate: (view: View) => void }) {
+  const inventory = useLoad(async () => (await checked(await api.GET("/items"))).length, []);
+  const reorder = useLoad(async () => (await readAllPages((query) => api.GET("/reorder-recommendations", { params: { query } }).then(checked))).length, []);
+  const pools = useLoad(async () => {
+    const commitments = await readAllPages((query) => api.GET("/pools/commitments", { params: { query } }).then(checked));
+    const poolIds = new Set(commitments.flatMap((row) =>
+      row.pool_id && ["assigned", "approved"].includes(row.status) ? [row.pool_id] : [],
+    ));
+    const active = await Promise.all([...poolIds].map(async (pool_id) => {
+      try {
+        return await checked(await api.GET("/pools/{pool_id}", { params: { path: { pool_id } } }));
+      } catch (error) {
+        if (error instanceof ApiError && error.code === "POOL_NOT_FOUND") return null;
+        throw error;
+      }
+    }));
+    return {
+      active: active.filter((pool) => pool && ["open", "locked", "quoted", "allocated_pending"].includes(pool.status)).length,
+      pending: active.filter((pool) => pool?.status === "allocated_pending" && pool.allocation?.status === "proposed"
+        && pool.acceptance_deadline && Date.parse(pool.acceptance_deadline) > Date.now()).length,
+    };
+  }, []);
+  const cards: { name: string; value?: number; error: string; detail: string; view: View }[] = [
+    { name: "Tracked SKUs", value: inventory.value, error: inventory.error, detail: "Inventory items", view: "Inventory" },
+    { name: "Pending Approvals", value: pools.value?.pending, error: pools.error, detail: "Pool shares to review", view: "Pools" },
+    { name: "Active Pools", value: pools.value?.active, error: pools.error, detail: "Pools in progress", view: "Pools" },
+    { name: "Reorder Alerts", value: reorder.value, error: reorder.error, detail: "Planning recommendations", view: "Planning" },
+  ];
+  return <section className="stat-grid buyer-stats" aria-label="Buyer overview snapshot">
+    {cards.map((card) => <button className="stat panel" type="button" key={card.name} onClick={() => navigate(card.view)}>
+      <span>{card.name}</span><strong>{card.value === undefined ? "—" : amount(card.value)}</strong>
+      <small>{card.error ? "Count unavailable" : card.value === undefined ? "Loading…" : card.detail}</small>
+    </button>)}
+  </section>;
 }
 
 function Notifications({ navigate }: { navigate: (view: View, id?: string) => void }) {

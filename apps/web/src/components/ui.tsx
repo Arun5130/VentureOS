@@ -22,6 +22,10 @@ export function Status({ value }: { value: string }) {
   return <span className={`status status-${value}`}>{states[value] ?? value.replaceAll("_", " ")}</span>;
 }
 
+export function PayloadHash({ value }: { value: string }) {
+  return <code className="payload-hash" title={`SHA-256 ${value}`}>Hash: {value.slice(0, 8)}…</code>;
+}
+
 export function Form({ children, submit, onDone, label = "Save" }: {
   children: ReactNode; submit: (values: FormData) => Promise<unknown>; onDone?: () => void; label?: string;
 }) {

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, checked, mutation, type Model } from "../lib/api";
 import { CopilotStreamError, readCopilotTurn } from "../lib/copilot-stream";
 import { proposalHash } from "../lib/proposal-hash";
-import { shortId } from "./ui";
+import { PayloadHash, shortId } from "./ui";
 
 type Proposal = Model<"Proposal">;
 type Decision = "approve" | "reject";
@@ -133,8 +133,13 @@ function Review({ proposal, done }: { proposal: Proposal; done: (message: string
   }
 
   return <>
-    <p>{terms.quantity} {item.base_unit} of {item.name}</p>
-    <button className="primary" onClick={() => dialog.current?.showModal()}>Review proposal</button>
+    <div className="approval-card">
+      <div><h3>{item.name}</h3><p className="muted">{terms.quantity} {item.base_unit} requested</p></div>
+      <div className="inline">
+        <PayloadHash value={proposal.payload_hash} />
+        <button className="primary" onClick={() => dialog.current?.showModal()}>Review proposal</button>
+      </div>
+    </div>
     <dialog ref={dialog} className="proposal-dialog panel" aria-labelledby="proposal-title"
       onCancel={event => { if (busy) event.preventDefault(); }}>
       <div className="section-line"><h2 id="proposal-title">Review RFQ proposal</h2>
@@ -154,7 +159,8 @@ function Review({ proposal, done }: { proposal: Proposal; done: (message: string
       </details>
       <p className="muted">{expired ? "The review period has expired." : `Approve by ${new Date(proposal.expires_at).toLocaleTimeString()}.`}</p>
       {problem && <p role="alert" className="problem">{problem}</p>}
-      <div className="inline">
+      <div className="inline approval-actions">
+        <PayloadHash value={proposal.payload_hash} />
         {expired && !attempt ? <button onClick={() => done("The proposal expired. Submit your request again.")}>Return to request</button> : <>
           <button className="primary" disabled={busy || attempt === "reject"} onClick={() => decide("approve")}>
             {attempt === "approve" ? (busy ? "Saving…" : "Retry approval") : "Approve and save draft"}</button>

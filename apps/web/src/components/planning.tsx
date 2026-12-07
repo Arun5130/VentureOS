@@ -9,18 +9,35 @@ type Recommendation = Model<"ReorderRecommendation">;
 
 export function Planning({ openRequests }: { openRequests: () => void }) {
   const [itemId, setItemId] = useState("");
+  const [comparisonId, setComparisonId] = useState<string | null>(null);
   const [offset, setOffset] = useState(0);
   const inventory = useLoad(async () => checked(await api.GET("/items")), []);
   const recs = useLoad(async () => checked(await api.GET("/reorder-recommendations", { params: { query: { offset } } })), [offset]);
   const item = inventory.value?.find(row => row.id === itemId) ?? inventory.value?.[0];
+  const alternatives = inventory.value?.filter(row => row.id !== item?.id) ?? [];
+  const comparison = comparisonId === null ? alternatives[0] : alternatives.find(row => row.id === comparisonId);
   return <div className="stack">
     <section className="panel">
       <div className="section-line"><h2>Demand forecast</h2></div>
       {!inventory.value ? <Loading error={inventory.error} /> : !item ? <p className="muted">Add an item to track demand.</p> : <>
-        <label>Inventory item<select value={item.id} onChange={event => setItemId(event.target.value)}>
-          {inventory.value.map(row => <option value={row.id} key={row.id}>{row.name}</option>)}
-        </select></label>
-        <Forecast key={item.id} item={item} />
+        <div className="split forecast-controls">
+          <label>Inventory item<select value={item.id} onChange={event => {
+            if (event.target.value === comparison?.id) setComparisonId(item.id);
+            setItemId(event.target.value);
+          }}>
+            {inventory.value.map(row => <option value={row.id} key={row.id}>{row.name}</option>)}
+          </select></label>
+          {alternatives.length > 0 && <label>Compare with<select value={comparison?.id ?? ""} onChange={event => setComparisonId(event.target.value)}>
+            <option value="">No comparison</option>
+            {alternatives.map(row => <option value={row.id} key={row.id}>{row.name}</option>)}
+          </select></label>}
+        </div>
+        <div className={comparison ? "split forecast-grid" : "forecast-grid"}>
+          {(comparison ? [item, comparison] : [item]).map(row => <section className="forecast-card" key={row.id}>
+            <h3>{row.name}</h3>
+            <Forecast item={row} />
+          </section>)}
+        </div>
       </>}
     </section>
     <section className="panel">
@@ -28,7 +45,7 @@ export function Planning({ openRequests }: { openRequests: () => void }) {
       {!recs.value ? <Loading error={recs.error} /> : !recs.value.length ? <p className="muted">No reorder recommendations on this page.</p> :
         recs.value.map(rec => <details className="row-detail" key={rec.id}>
           <summary><span><strong>{rec.item_name}</strong><small>{String(rec.evidence.supplier_name)}</small></span>
-            <span>{amount(rec.recommended_qty)} {rec.base_unit}</span>
+            <span className="status status-ready">{amount(rec.recommended_qty)} {rec.base_unit}</span>
           </summary>
           <div className="details-content stack">
             <RecommendationEvidence rec={rec} />
@@ -58,27 +75,31 @@ function Forecast({ item }: { item: Model<"ItemResponse"> }) {
     }
   }, [item.id]);
   if (forecast.value === undefined) return <Loading error={forecast.error} />;
-  if (forecast.value === null) return <div className="list-row">
+  if (forecast.value === null) return <div className="section-line">
     <p className="muted">Waiting for the forecast worker.</p><button onClick={forecast.reload}>Refresh forecast</button>
   </div>;
   const report = forecast.value;
   const max = Math.max(0, ...report.predictions.map(row => Number(row.quantity)));
-  return <div className="stack">
-    <div className="list-row">
-      <p>{report.model_kind === "xgboost" ? "XGBoost" : report.model_kind === "moving_average" ? "Moving average" : "Seasonal naive"}
-        {report.low_confidence && " · Low confidence"}</p>
+  const modelName = { xgboost: "XGBoost", moving_average: "Moving average", seasonal_naive: "Seasonal naive" }[report.model_kind];
+  const modelTone = report.low_confidence ? "status-low-confidence" : report.model_kind === "xgboost" ? "status-active" : "";
+  return <>
+    <div className="section-line forecast-model">
+      <span className={`status ${modelTone}`}>{modelName}{report.low_confidence && " · Low confidence"}</span>
       <button onClick={forecast.reload}>Refresh forecast</button>
     </div>
     <table className="forecast-table">
-      <thead><tr><th scope="col">Week starting</th><th scope="col">Expected demand ({item.base_unit})</th></tr></thead>
+      <thead><tr><th scope="col">Week starting</th><th scope="col">Demand ({item.base_unit})</th></tr></thead>
       <tbody>{report.predictions.map(week => <tr key={week.week_start}>
         <th scope="row"><time dateTime={week.week_start}>{week.week_start}</time></th>
         <td><div className="forecast-value"><meter aria-hidden="true" max={max || 1} value={Number(week.quantity)} />
           <span>{amount(week.quantity)}</span></div></td>
       </tr>)}</tbody>
     </table>
-    <small className="muted">History through {report.predictions[0]?.week_start ?? "the forecast cutoff"}, exclusive.</small>
-  </div>;
+    <small>Uses consumption before {report.predictions[0]?.week_start ?? "the forecast cutoff"}.</small>
+    {report.model_kind === "moving_average" && report.low_confidence && <p className="forecast-note muted">
+      When there are fewer than eight weeks of recent recorded demand or XGBoost is unavailable, Planning averages up to four completed weeks.
+    </p>}
+  </>;
 }
 
 function RecommendationEvidence({ rec }: { rec: Recommendation }) {
