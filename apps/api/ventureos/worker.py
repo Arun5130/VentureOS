@@ -1,12 +1,15 @@
 """Application wiring for notifications, catalog embeddings, and procurement."""
 from functools import partial
+from uuid import UUID
 
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 from uuid6 import uuid7
 
+from ventureos.business import service as inventory
 from ventureos.embedding_provider import Embeddings, configured_embeddings
 from ventureos.fairmatch import service as fairmatch
+from ventureos.intelligence import service as intelligence
 from ventureos.platform import outbox
 from ventureos.platform.worker import SUBSCRIPTIONS, main as run_worker
 from ventureos.procurement import service as procurement
@@ -77,15 +80,46 @@ def _prepare_flagged_notification(event: outbox.Event) -> outbox.Effect:
     return save
 
 
+def _prepare_forecast_invalidation(event: outbox.Event) -> outbox.Effect:
+    tenant_id = event.tenant_id
+    if tenant_id is None:
+        raise ValueError("Missing movement tenant")
+    movement_id = UUID(event.payload["movement_id"])
+
+    def save(conn: Connection) -> None:
+        recorded_at = inventory.planning_movement_recorded_at(conn, tenant_id, event.aggregate_id, movement_id)
+        if recorded_at is not None:
+            intelligence.invalidate(conn, tenant_id, event.aggregate_id, recorded_at)
+
+    return save
+
+
+def sweep_intelligence(conn: Connection) -> None:
+    for tenant_id, item_id in intelligence.due_items(conn, inventory.planning_items(conn)):
+        with conn.transaction():
+            locked, = conn.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0))",
+                                   (f"planning:{item_id}",)).fetchone()
+            if not locked or not intelligence.due_items(conn, [(tenant_id, item_id)]):
+                continue
+            item = inventory.planning_item(conn, tenant_id, item_id)
+            if item is None:
+                continue
+            known_at, = conn.execute("SELECT clock_timestamp()").fetchone()
+            on_order, budget = procurement.reorder_context(conn, item)
+            intelligence.refresh(conn, item, on_order=on_order, budget_unit_price=budget, known_at=known_at)
+
+
 def sweep(conn: Connection) -> None:
     procurement.expire_due_rfqs(conn)
     procurement.advance_due_orders(conn)
     fairmatch.sweep(conn)
+    sweep_intelligence(conn)
 
 
 def subscriptions_for(embeddings: Embeddings | None) -> outbox.Subscriptions:
     subscriptions = {
         **SUBSCRIPTIONS,
+        ("stock.movement_recorded", 1): {"forecast_invalidation": _prepare_forecast_invalidation},
         ("po.received", 1): {"receipt_metrics": _prepare_receipt_metrics},
         ("po.cancelled", 1): {"cancellation_metrics": _prepare_cancellation_metrics},
         ("po.expired", 1): {"non_delivery_metrics": _prepare_non_delivery_metrics},

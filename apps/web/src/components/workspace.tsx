@@ -8,14 +8,15 @@ import { Inventory, Requests, Search } from "./buyer";
 import { Catalog, SupplierRequests } from "./supplier";
 import { Copilot } from "./copilot";
 import { Orders } from "./orders";
+import { Planning } from "./planning";
 import { BuyerPools, SupplierPools } from "./fairmatch";
 import { Action, Form, Loading, Status, amount, date, shortId, text, useLoad } from "./ui";
 
 type Mode = "buyer" | "supplier";
-type View = "Copilot" | "Overview" | "Inventory" | "Search" | "Requests" | "Pools" | "Orders" | "Catalog" | "Notifications" | "Team";
+type View = "Copilot" | "Overview" | "Inventory" | "Planning" | "Search" | "Requests" | "Pools" | "Orders" | "Catalog" | "Notifications" | "Team";
 type Product = Model<"MarketplaceProduct">;
 
-const buyerViews: View[] = ["Overview", "Inventory", "Search", "Copilot", "Requests", "Pools", "Orders"];
+const buyerViews: View[] = ["Overview", "Inventory", "Planning", "Search", "Copilot", "Requests", "Pools", "Orders"];
 const supplierViews: View[] = ["Overview", "Catalog", "Requests", "Pools", "Orders"];
 
 export function Workspace({ mode }: { mode: Mode }) {
@@ -89,6 +90,7 @@ export function Workspace({ mode }: { mode: Mode }) {
             {view === "Overview" && <Overview mode={mode} navigate={navigate} />}
             {mode === "buyer" && view === "Copilot" && <Copilot openRequests={id => navigate("Requests", id)} />}
             {view === "Inventory" && <Inventory categories={categories} />}
+            {view === "Planning" && <Planning openRequests={() => navigate("Requests")} />}
             {view === "Search" && <Search categories={categories} selected={selected} toggle={(product) => setSelected((previous) =>
               previous.some((row) => row.supplier_tenant_id === product.supplier_tenant_id)
                 ? previous.filter((row) => row.supplier_tenant_id !== product.supplier_tenant_id) : [...previous, product],

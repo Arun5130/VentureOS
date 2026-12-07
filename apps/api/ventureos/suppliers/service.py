@@ -428,3 +428,23 @@ def held_pool_product(conn: Connection, product_id: UUID) -> dict | None:
             SELECT category_code, base_unit, specs
             FROM catalog_products WHERE id = %s FOR NO KEY UPDATE
         """, (product_id,)).fetchone()
+
+
+def reorder_products(conn: Connection, item: dict) -> list[dict]:
+    with conn.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute("""
+            SELECT p.id, p.supplier_tenant_id, p.name, p.moq, p.allocation_step, p.gst_rate,
+                p.lead_time_days, p.on_hand - p.reserved_qty AS available, s.display_name AS supplier_name,
+                coalesce(m.lead_time_count, 0) AS receipt_count, m.lead_time_sum_days
+            FROM catalog_products p JOIN supplier_profiles s ON s.tenant_id = p.supplier_tenant_id
+            JOIN tenants t ON t.id = p.supplier_tenant_id AND t.can_supply
+            LEFT JOIN supplier_metrics m ON m.supplier_tenant_id = p.supplier_tenant_id
+            WHERE p.supplier_tenant_id <> %s AND p.category_code = %s AND p.base_unit = %s
+                AND p.archived_at IS NULL AND p.on_hand - p.reserved_qty >= p.moq
+                AND NOT EXISTS (
+                    SELECT 1 FROM category_spec_keys k WHERE k.category_code = p.category_code AND k.critical
+                      AND p.specs->>k.key IS DISTINCT FROM %s::jsonb->>k.key
+                )
+            ORDER BY p.id
+        """, (item["tenant_id"], item["category_code"], item["base_unit"], Jsonb(item["specs"]))).fetchall()
+    return _include_tiers(conn, rows)

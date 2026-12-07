@@ -1034,7 +1034,11 @@ CREATE TABLE reorder_recommendations (
 );
 ```
 
-Both tables: tenant-private RLS class, ENABLE + FORCE.
+Both tables use tenant-private RLS with ENABLE and FORCE. The SQL above sketches their layout. The migration adds composite tenant and item references, the forecast refresh state, and a unique pending recommendation per item.
+
+The forecasting worker uses completed Monday-to-Sunday weeks in the buyer's timezone. It aggregates consumption only, retains up to 104 weeks, and uses stock-movement recording timestamps to exclude data unavailable at the forecast run. A stock-movement outbox consumer marks existing forecasts due and the sweep refreshes unchanged items every ten minutes so orders, budgets, and catalog changes are reflected. The sweep skips items held by inventory writers and retries them on a later pass. A native XGBoost prediction failure falls back to a low-confidence moving average for that item. The worker stores four weekly predictions, the cutoff, model version, confidence flag, and release-gate metrics. The [backtest](./FORECAST_BACKTEST.md) qualified XGBoost on the seed-42 workload. Install the optional forecast dependencies on the worker to use it.
+
+The worker calculates reorder recommendations in the same pass. It uses the observed mean supplier lead time when receipt data is available and the catalog estimate otherwise. Lead times round up to whole days, with a one-day minimum. Forecast demand through lead time plus safety stock gives the reorder point. Safety stock uses 1.65 times the last eight weekly quantities' sample deviation scaled by the square root of lead time in weeks. The inventory position includes on-hand stock and created or flagged POs. A recommendation targets lead time plus seven days of demand, rounded up to the matching product's MOQ and allocation step. The most recent eligible individual RFQ supplies an optional ex-GST unit budget. The worker selects the lowest estimated GST-inclusive total among compatible, stocked, tier-priced products and saves the inputs used. Recommendations use the same GST rounding and total limit as Procurement. The buyer can view or dismiss a recommendation from **Planning**. A dismissal stays in effect until the supplier, product, quantity, unit price, GST rate, or lead time changes.
 
 ### 6.6 Critical invariants (service + tests)
 
@@ -1184,13 +1188,12 @@ Run `make web-client` after changing API routes or schemas. It exports FastAPI's
 |---|---|---|
 | `verification.decided` v1 | verification request | verification notification |
 | `catalog.product_created/updated` | product | embedding worker |
-| `stock.movement_recorded` | item | forecast feature cache, metrics |
+| `stock.movement_recorded` | item | forecast invalidation, metrics |
 | `rfq.opened/closed` | rfq | expiry worker, notifications |
 | `quote.submitted/superseded/accepted` | quote | notifications, metrics |
 | `po.created/received/cancelled/expired/flagged/closed_unresolved` | po | notifications, supplier metrics, expiry |
 | `pool.locked/quote_selected/allocation_proposed/committed/expired/fulfilled` | pool | pool worker, notifications, solo fallback |
 | `hold.created/released/expired` | hold | expiry sweep |
-| `forecast.completed` | forecast | reorder worker |
 | `copilot.tool_executed` | tool_call | eval recorder |
 
 **Worker loop (ADR-0014).** Follow the claim and finalization contract in §6.1. LISTEN/NOTIFY wakes workers between 1 s poll ticks. Expiry sweeps cover pool holds, RFQ deadlines, PO reminders and expiry, flagged SLA, and stale running jobs. A separate scheduled process prunes expired outbox jobs.

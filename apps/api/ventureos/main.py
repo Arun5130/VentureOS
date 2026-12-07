@@ -20,6 +20,8 @@ from ventureos.identity.link_http import InvalidRecipient, admin_router, router 
 from ventureos.identity.service import AlreadyMember, EmailAlreadyRegistered, InviteUnavailable
 from ventureos.identity.throttle import AUTH_LIMITS
 from ventureos.identity.verification_http import router as verification_router
+from ventureos.intelligence import service as intelligence_service
+from ventureos.intelligence_http import router as intelligence_router
 from ventureos.inventory_http import CsvContentTypeRequired, router as inventory_router
 from ventureos.notifications_http import NotificationNotFound, router as notifications_router
 from ventureos.platform import idempotency
@@ -79,6 +81,7 @@ def create_app(settings: AuthSettings | None = None) -> FastAPI:
     app.include_router(procurement_router)
     app.include_router(copilot_router)
     app.include_router(fairmatch_router)
+    app.include_router(intelligence_router)
     app.include_router(notifications_router)
     app.include_router(health_router)
     app.include_router(metrics_router)
@@ -139,6 +142,9 @@ def create_app(settings: AuthSettings | None = None) -> FastAPI:
         fairmatch_service.CommitmentLocked: (409, "COMMITMENT_LOCKED", "Only open commitments can be withdrawn."),
         fairmatch_service.InvalidCommitment: (422, "INVALID_COMMITMENT", "Check the minimum quantity and delivery date."),
         fairmatch_service.NoPoolProposal: (409, "POOL_PROPOSAL_UNAVAILABLE", "This allocation is no longer available to review."),
+        intelligence_service.ForecastNotFound: (404, "FORECAST_NOT_FOUND", "This item has no forecast yet."),
+        intelligence_service.RecommendationNotFound: (404, "REORDER_NOT_FOUND", "The recommendation was not found."),
+        intelligence_service.RecommendationClosed: (409, "REORDER_CLOSED", "The recommendation has already changed."),
         NotificationNotFound: (404, "NOTIFICATION_NOT_FOUND", "The notification was not found."),
         procurement_service.PurchaseOrderNotFlaggable: (409, "PO_NOT_FLAGGABLE", "The purchase order cannot be flagged in its current state."),
         procurement_service.PurchaseOrderNotResolvable: (409, "PO_NOT_RESOLVABLE", "The purchase order is no longer available for resolution."),

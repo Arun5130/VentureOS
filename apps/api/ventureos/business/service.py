@@ -1,6 +1,6 @@
 """Buyer inventory operations and the stock ledger."""
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import re
 from unicodedata import normalize
 from uuid import UUID
@@ -13,6 +13,17 @@ from uuid6 import uuid7
 
 from ventureos.business import consumption_csv
 from ventureos.business.units import InvalidQuantity, ledger_quantity, to_base_quantity
+
+
+MAX_ORDER_TOTAL = Decimal("999999999999.99")
+
+
+def order_amounts(quantity: Decimal, unit_price: Decimal, gst_rate: Decimal) -> tuple[Decimal, Decimal, Decimal]:
+    """Calculate INR amounts with the purchase order's line-level GST rounding."""
+    cent = Decimal("0.01")
+    net = (quantity * unit_price).quantize(cent, rounding=ROUND_HALF_UP)
+    tax = (net * gst_rate / 100).quantize(cent, rounding=ROUND_HALF_UP)
+    return net, tax, net + tax
 
 
 class ItemNotFound(Exception):
@@ -178,8 +189,9 @@ def record_movement(
         created_at, movement_date = conn.execute(
             """
             INSERT INTO stock_movements
-                (id, tenant_id, item_id, kind, quantity, note, created_by, trace_id, reference_type, reference_id, occurred_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s::timestamptz, now()))
+                (id, tenant_id, item_id, kind, quantity, note, created_by, trace_id, reference_type, reference_id,
+                 occurred_at, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s::timestamptz, now()), clock_timestamp())
             RETURNING created_at, occurred_at
             """,
             (movement_id, item["tenant_id"], item_id, kind, canonical, note, user_id, trace,
@@ -234,3 +246,44 @@ def import_consumption(
                 result.update(status="imported", movement_id=movement["id"])
             report[row.line] = result
         return [report[line] for line in sorted(report)]
+
+
+def planning_items(conn: Connection) -> list[tuple[UUID, UUID]]:
+    return conn.execute("""
+        SELECT i.tenant_id, i.id FROM items i JOIN tenants t ON t.id = i.tenant_id
+        WHERE i.archived_at IS NULL AND t.can_buy ORDER BY i.id
+    """).fetchall()
+
+
+def planning_item(conn: Connection, tenant_id: UUID, item_id: UUID) -> dict | None:
+    if conn.execute("""
+        SELECT 1 FROM items WHERE tenant_id = %s AND id = %s AND archived_at IS NULL FOR SHARE SKIP LOCKED
+    """, (tenant_id, item_id)).fetchone() is None:
+        return None
+    with conn.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute("""
+            SELECT i.id, i.tenant_id, i.name, i.base_unit, i.category_code, i.specs, t.timezone, l.quantity
+            FROM items i JOIN tenants t ON t.id = i.tenant_id
+            JOIN inventory_levels l ON (l.tenant_id, l.item_id) = (i.tenant_id, i.id)
+            WHERE i.tenant_id = %s AND i.id = %s AND i.archived_at IS NULL AND t.can_buy
+        """, (tenant_id, item_id)).fetchone()
+
+
+def weekly_consumption(
+    conn: Connection, tenant_id: UUID, item_id: UUID, timezone: str, *,
+    start: datetime, cutoff: datetime, known_at: datetime,
+) -> dict:
+    return dict(conn.execute("""
+        SELECT date_trunc('week', occurred_at AT TIME ZONE %s)::date AS week, -sum(quantity)
+        FROM stock_movements
+        WHERE tenant_id = %s AND item_id = %s AND kind = 'consumption'
+          AND occurred_at >= %s AND occurred_at < %s AND created_at <= %s
+        GROUP BY week ORDER BY week
+    """, (timezone, tenant_id, item_id, start, cutoff, known_at)))
+
+
+def planning_movement_recorded_at(conn: Connection, tenant_id: UUID, item_id: UUID, movement_id: UUID) -> datetime | None:
+    row = conn.execute("""
+        SELECT created_at FROM stock_movements WHERE tenant_id = %s AND item_id = %s AND id = %s
+    """, (tenant_id, item_id, movement_id)).fetchone()
+    return row[0] if row else None

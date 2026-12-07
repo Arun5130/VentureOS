@@ -109,6 +109,17 @@ def login(client: TestClient, email: str) -> dict:
     return request(client, "POST", "/auth/login", 200, json={"email": email, "password": DEMO_PASSWORD})
 
 
+def daily_consumption(category: Category, random: Random):
+    for offset in range(HISTORY_DAYS):
+        day = HISTORY_START + timedelta(days=offset)
+        weekend = day.weekday() >= 5
+        if category.unit == "unit":
+            amount = Decimal(random.randint(14, 29) + (6 if weekend else 0))
+        else:
+            amount = Decimal(random.randint(450, 850) + (150 if weekend else 0)).scaleb(-3)
+        yield day, amount
+
+
 def seed_cafe(client: TestClient, actor: dict, index: int, category: Category, random: Random) -> dict:
     item = request(
         client, "POST", "/items", 201, actor=actor, fixture=f"cafe/{index}/item",
@@ -119,13 +130,7 @@ def seed_cafe(client: TestClient, actor: dict, index: int, category: Category, r
     )
     lines = ["item_id,occurred_at,quantity,unit"]
     total = Decimal(0)
-    for offset in range(HISTORY_DAYS):
-        day = HISTORY_START + timedelta(days=offset)
-        weekend = day.weekday() >= 5
-        if category.unit == "unit":
-            amount = Decimal(random.randint(14, 29) + (6 if weekend else 0))
-        else:
-            amount = Decimal(random.randint(450, 850) + (150 if weekend else 0)).scaleb(-3)
+    for day, amount in daily_consumption(category, random):
         total += amount
         lines.append(f"{item['id']},{day.isoformat()},{amount},{category.unit}")
 

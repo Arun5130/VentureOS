@@ -34,11 +34,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e 'apps/api[dev]'
+      - run: pip install -e 'apps/api[dev,forecast]'
       - name: Enforce API module boundaries
         working-directory: apps/api
         run: lint-imports
       - run: psql 'postgresql://postgres:postgres@localhost:5432/ventureos_test' -v ON_ERROR_STOP=1 -f apps/api/tests/db/roles.sql
       - run: alembic -c apps/api/alembic.ini upgrade head
       - run: python apps/api/scripts/assert_extensions.py
-      - run: pytest apps/api/tests/db -q
+      - name: Test and enforce backend coverage
+        run: |
+          coverage run --branch --source=ventureos -m pytest apps/api/tests -q
+          coverage json -o "$RUNNER_TEMP/ventureos-coverage.json"
+          python ops/check_coverage.py "$RUNNER_TEMP/ventureos-coverage.json"

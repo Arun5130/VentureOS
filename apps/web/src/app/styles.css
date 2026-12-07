@@ -139,3 +139,8 @@ details.row-detail > summary > :first-child { flex: 1; }
 .proposal-term { display: contents; }
 .proposal-terms dt { color: var(--muted); }
 .proposal-terms dd { margin: 0; overflow-wrap: anywhere; }
+
+.forecast-table { width: 100%; border-collapse: collapse; text-align: left; }
+.forecast-table th, .forecast-table td { padding: 0.65rem 0.5rem; border-bottom: 1px solid var(--line); }
+.forecast-value { display: flex; align-items: center; gap: 0.75rem; }
+.forecast-value meter { width: min(50%, 11rem); }

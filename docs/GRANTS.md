@@ -51,3 +51,7 @@ The separate `outbox_maintenance` login has EXECUTE on `app_prune_outbox(integer
 Migration `0004_fairmatch` forces RLS on pools, commitments, and allocations. Tenant roles can read their own commitments and shares. The pool-buyer helper enables participant RFQ reads, and the invited-supplier policy enables aggregate RFQ reads. The supplier endpoint serves rounded coordinates, critical specs, dates and aggregate quantity. Buyer items and commitments stay outside that projection.
 
 Buyers use the existing actor- and tenant-bound approval records. A scoped database function checks buyer membership, the exact allocation payload, the reviewed hash, and both deadlines before recording a decision. Tenant roles cannot directly update allocations or issue pool POs. The worker creates group RFQs, reserves the selected quantity, and converts the hold after unanimous approval. Deferred database checks tie the pooled RFQ, quantity, approval records, orders, and individual holds together.
+
+### Intelligence
+
+Migration `0005_intelligence` forces RLS on forecasts and reorder recommendations. The API reads only the active tenant's rows. A buyer or owner can dismiss a pending recommendation. The tenant role cannot write forecasts, recommendation quantities, or evidence. Composite keys keep each recommendation and its forecast attached to the same tenant and item. The worker has scoped reads for the movement inputs, inventory position, open POs, RFQ budgets, and catalog tiers.

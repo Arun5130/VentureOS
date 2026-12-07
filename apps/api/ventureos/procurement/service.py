@@ -1,6 +1,6 @@
 """Individual buyer RFQs and supplier quote revisions."""
 from datetime import datetime, timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from uuid import UUID
 
 from psycopg import Connection
@@ -384,11 +384,8 @@ def _buyer_quote(conn: Connection, buyer_id: UUID, quote_id: UUID) -> dict:
 
 
 def _order_totals(quote: dict) -> tuple[Decimal, Decimal, Decimal]:
-    cent = Decimal("0.01")
-    net = (quote["unit_price"] * quote["quantity"]).quantize(cent, rounding=ROUND_HALF_UP)
-    tax = (net * quote["gst_rate"] / 100).quantize(cent, rounding=ROUND_HALF_UP)
-    total = net + tax
-    if total >= Decimal("1000000000000"):
+    net, tax, total = inventory.order_amounts(quote["quantity"], quote["unit_price"], quote["gst_rate"])
+    if total > inventory.MAX_ORDER_TOTAL:
         raise QuoteIneligible
     return net, tax, total
 
@@ -933,7 +930,10 @@ def pool_order_amounts(quote: dict, quantity: Decimal) -> tuple[Decimal, Decimal
 
 
 def pool_order_amounts_fit(quote: dict, quantities) -> bool:
-    return all(pool_order_amounts(quote, qty)[2] < Decimal("1000000000000") for qty in quantities)
+    return all(
+        inventory.order_amounts(qty, quote["unit_price"], quote["gst_rate"])[2] <= inventory.MAX_ORDER_TOTAL
+        for qty in quantities
+    )
 
 
 def supplier_pool_quotes(conn: Connection, tenant_id: UUID, rfq_id: UUID) -> list[dict]:
@@ -955,3 +955,17 @@ def pool_award_stale_reason(conn: Connection, pool: dict) -> str | None:
             or any(product["specs"].get(key) != rfq["specs"].get(key) for key in critical)):
         return "product_changed"
     return None
+
+
+def reorder_context(conn: Connection, item: dict) -> tuple[Decimal, Decimal | None]:
+    on_order, = conn.execute("""
+        SELECT coalesce(sum(quantity), 0) FROM purchase_orders
+        WHERE buyer_tenant_id = %s AND buyer_item_id = %s AND status IN ('created','flagged')
+    """, (item["tenant_id"], item["id"])).fetchone()
+    budget = conn.execute("""
+        SELECT budget_unit_price FROM rfqs
+        WHERE tenant_id = %s AND buyer_item_id = %s AND kind = 'individual'
+            AND status IN ('draft','open','accepted') AND category_code = %s AND base_unit = %s
+        ORDER BY created_at DESC, id DESC LIMIT 1
+    """, (item["tenant_id"], item["id"], item["category_code"], item["base_unit"])).fetchone()
+    return on_order, budget[0] if budget else None

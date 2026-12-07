@@ -521,6 +521,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/items/{item_id}/forecast": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Forecast */
+        get: operations["get_forecast_items__item_id__forecast_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/items/{item_id}/movements": {
         parameters: {
             query?: never;
@@ -840,6 +857,40 @@ export interface paths {
         get: operations["readiness_readyz_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/reorder-recommendations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Recommendations */
+        get: operations["list_recommendations_reorder_recommendations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/reorder-recommendations/{recommendation_id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Dismiss */
+        post: operations["dismiss_reorder_recommendations__recommendation_id__dismiss_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1593,6 +1644,46 @@ export interface components {
              */
             status: "imported" | "rejected";
         };
+        /** DemandForecast */
+        DemandForecast: {
+            /** Baseline Metrics */
+            baseline_metrics: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /**
+             * Data Cutoff
+             * Format: date-time
+             */
+            data_cutoff: string;
+            /** History Weeks */
+            history_weeks: number;
+            /**
+             * Horizon Weeks
+             * @constant
+             */
+            horizon_weeks: 4;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Item Id
+             * Format: uuid
+             */
+            item_id: string;
+            /** Low Confidence */
+            low_confidence: boolean;
+            /**
+             * Model Kind
+             * @enum {string}
+             */
+            model_kind: "xgboost" | "moving_average" | "seasonal_naive";
+            /** Model Version */
+            model_version: string;
+            /** Predictions */
+            predictions: components["schemas"]["ForecastWeek"][];
+        };
         /** Draft */
         Draft: {
             item: components["schemas"]["ItemSnapshot"];
@@ -1607,6 +1698,16 @@ export interface components {
             quote_id: string;
             /** Reasons */
             reasons: string[];
+        };
+        /** ForecastWeek */
+        ForecastWeek: {
+            /** Quantity */
+            quantity: string;
+            /**
+             * Week Start
+             * Format: date
+             */
+            week_start: string;
         };
         /** GoodsReceipt */
         GoodsReceipt: {
@@ -2522,6 +2623,68 @@ export interface components {
              * @constant
              */
             status: "rejected";
+        };
+        /** ReorderDismissed */
+        ReorderDismissed: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Status
+             * @constant
+             */
+            status: "dismissed";
+        };
+        /** ReorderRecommendation */
+        ReorderRecommendation: {
+            /**
+             * Base Unit
+             * @enum {string}
+             */
+            base_unit: "kg" | "L" | "unit";
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Evidence */
+            evidence: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /**
+             * Forecast Id
+             * Format: uuid
+             */
+            forecast_id: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Item Id
+             * Format: uuid
+             */
+            item_id: string;
+            /** Item Name */
+            item_name: string;
+            /** Lead Time Days */
+            lead_time_days: number;
+            /** Moq */
+            moq: string;
+            /** Recommended Qty */
+            recommended_qty: string;
+            /** Reorder Point */
+            reorder_point: string;
+            /** Safety Stock */
+            safety_stock: string;
+            /**
+             * Status
+             * @constant
+             */
+            status: "pending";
         };
         /** ResetConsumeBody */
         ResetConsumeBody: {
@@ -3954,6 +4117,37 @@ export interface operations {
             };
         };
     };
+    get_forecast_items__item_id__forecast_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DemandForecast"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     record_movement_items__item_id__movements_post: {
         parameters: {
             query?: never;
@@ -4659,6 +4853,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    list_recommendations_reorder_recommendations_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReorderRecommendation"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dismiss_reorder_recommendations__recommendation_id__dismiss_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                recommendation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReorderDismissed"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
