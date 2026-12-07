@@ -1,7 +1,12 @@
 """Application wiring for notifications, catalog embeddings, and procurement."""
+from functools import partial
+
 from psycopg import Connection
+from psycopg.types.json import Jsonb
+from uuid6 import uuid7
 
 from ventureos.embedding_provider import Embeddings, configured_embeddings
+from ventureos.fairmatch import service as fairmatch
 from ventureos.platform import outbox
 from ventureos.platform.worker import SUBSCRIPTIONS, main as run_worker
 from ventureos.procurement import service as procurement
@@ -41,9 +46,41 @@ def _prepare_non_delivery_metrics(event: outbox.Event) -> outbox.Effect:
     return save
 
 
-def _sweep_procurement(conn: Connection) -> None:
+def _prepare_pool_notification(event: outbox.Event, *, kind: str) -> outbox.Effect:
+    if event.tenant_id is None:
+        raise ValueError("Missing pool buyer")
+
+    def save(conn: Connection) -> None:
+        buyers = conn.execute("""
+            SELECT user_id FROM memberships WHERE tenant_id = %s AND role IN ('owner','buyer')
+        """, (event.tenant_id,)).fetchall()
+        with conn.cursor() as cursor:
+            cursor.executemany("""
+                INSERT INTO notifications (id, tenant_id, user_id, kind, payload)
+                VALUES (%s,%s,%s,%s,%s)
+            """, [(uuid7(), event.tenant_id, user_id, kind, Jsonb(event.payload)) for user_id, in buyers])
+    return save
+
+
+def _prepare_flagged_notification(event: outbox.Event) -> outbox.Effect:
+    def save(conn: Connection) -> None:
+        if conn.execute("""
+            SELECT 1 FROM purchase_orders WHERE id = %s AND buyer_tenant_id = %s AND status = 'flagged'
+        """, (event.aggregate_id, event.tenant_id)).fetchone() is None:
+            return
+        admins = conn.execute("SELECT id FROM users WHERE is_platform_admin").fetchall()
+        with conn.cursor() as cursor:
+            cursor.executemany("""
+                INSERT INTO notifications (id, user_id, kind, payload)
+                VALUES (%s,%s,'po.flagged',%s)
+            """, [(uuid7(), user_id, Jsonb({"po_id": str(event.aggregate_id)})) for user_id, in admins])
+    return save
+
+
+def sweep(conn: Connection) -> None:
     procurement.expire_due_rfqs(conn)
     procurement.advance_due_orders(conn)
+    fairmatch.sweep(conn)
 
 
 def subscriptions_for(embeddings: Embeddings | None) -> outbox.Subscriptions:
@@ -52,6 +89,11 @@ def subscriptions_for(embeddings: Embeddings | None) -> outbox.Subscriptions:
         ("po.received", 1): {"receipt_metrics": _prepare_receipt_metrics},
         ("po.cancelled", 1): {"cancellation_metrics": _prepare_cancellation_metrics},
         ("po.expired", 1): {"non_delivery_metrics": _prepare_non_delivery_metrics},
+        ("po.flagged", 1): {"admin_notification": _prepare_flagged_notification},
+        **{
+            (kind, 1): {"pool_buyer_notification": partial(_prepare_pool_notification, kind=kind)}
+            for kind in ("pool.allocation_proposed", "pool.fallback", "pool.committed")
+        },
     }
     if embeddings is None:
         return subscriptions
@@ -81,7 +123,7 @@ def subscriptions_for(embeddings: Embeddings | None) -> outbox.Subscriptions:
 def main() -> None:
     embeddings = configured_embeddings(query=False)
     try:
-        run_worker(subscriptions=subscriptions_for(embeddings), sweep=_sweep_procurement)
+        run_worker(subscriptions=subscriptions_for(embeddings), sweep=sweep)
     finally:
         if embeddings is not None:
             embeddings.close()

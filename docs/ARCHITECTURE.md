@@ -988,6 +988,12 @@ ALTER TABLE purchase_orders ADD CONSTRAINT fk_pos_pool
 
 Pool tables use the document/pool-scoped RLS class via `app_is_pool_buyer` / party checks; supplier-facing pool projections are stripped of buyer identities at the service layer (FR-FM-10) and covered by negative tests.
 
+The worker groups commitments with the same category, base unit, and critical enum specs. It compares token-frequency vectors from item names and declared specs at a 0.80 cosine threshold and measures distance with the existing Haversine function. The first commitment supplies the center for the 25 km radius. The pool request sends eligible suppliers the aggregate quantity, critical specs, deadlines, and coordinates rounded to one decimal place. An invited supplier can read its own quotes through a separate endpoint.
+
+Supplier pool quotes use the catalog price tier for the quoted quantity. After the response deadline, the worker scores eligible quotes and tries stock reservations in rank order. The allocation review reserves one quote for up to 48 hours. Each buyer opens a 10-minute, actor-bound review of its own exact share and submits its SHA-256 hash with the approval or decline. Decisions serialize against pool advancement. After the final timely approval, the worker converts the one reservation into individual PO holds and records all POs in a single transaction. The transaction revalidates the buyer items and held product. A decline, timeout, stale award, or lack of a holdable quote creates a solo draft per participant.
+
+The buyer and supplier workspaces have a **Pools** view. Buyers can use their inbox to open a pool review or a solo draft. The **Admin inbox** at `/admin` lists flagged-order alerts and the existing resolution queue for platform admins. Automatic flagged-order release still occurs seven days after the flag if the order remains unresolved.
+
 **Step-aware largest-remainder fixtures (FR-FM-05).** Three buyers each desire 3 kg and require at least 2 kg. The selected quote covers 7 kg of the 9 kg requested. Equal remainders are ordered by commitment creation time, earliest first, then ascending commitment ID.
 
 - step 0.001: 7 kg / 3 equal buyers → 2.334 / 2.333 / 2.333, sum 7.000.
@@ -1067,7 +1073,7 @@ Both tables: tenant-private RLS class, ENABLE + FORCE.
 | Suppliers | `GET/PUT /supplier/profile`; `GET/POST /supplier/products`, `PATCH/DELETE /supplier/products/{id}`; `PUT /supplier/products/{id}/tiers`; `POST /supplier/verification-request`; `GET /suppliers/search` (buyer; hybrid + mode flag) | SUP-01…05 |
 | Procurement | `GET/POST /rfqs`, `GET /rfqs/{id}`, `POST /rfqs/{id}/invitations · close · cancel`; `GET /rfqs/{id}/quote-comparison`; `GET /supplier/rfqs`; `POST /rfqs/{id}/quotes`, `PATCH /quotes/{id}` (revision); `POST /quotes/{id}/accept` (409 on stock); `POST /rfqs/{id}/counter-recommendations`, `POST /counter-recommendations/{id}/send` | PRC-01…05 |
 | POs | `GET /pos · /pos/{id}`; `POST /pos/{id}/receive · cancel · supplier-cancel · flag` | PRC-06/07 |
-| FairMatch | `POST /pools/commitments`, `DELETE /pools/commitments/{id}`; `GET /pools/{id}`; `POST /pools/{id}/allocations/approve · decline`; `GET /supplier/pool-rfqs` (**aggregate only**), `POST /pool-rfqs/{id}/quotes` | FM-01…10 |
+| FairMatch | `GET/POST /pools/commitments`, `DELETE /pools/commitments/{id}`; `GET /pools/{id}`; `POST /pools/{id}/allocations/review · approve · decline`; `GET /supplier/pool-rfqs` (**aggregate only**), `GET/POST /pool-rfqs/{id}/quotes` | FM-01…10, COP-09 |
 | Copilot | `POST /copilot/sessions`; `POST /copilot/sessions/{id}/messages` (SSE); `GET /copilot/sessions/{id}/messages`; `GET/POST /approvals/{id}/approve · reject` | COP-01…09 |
 | Intelligence | `GET /items/{id}/forecast`; `GET /reorder-recommendations`; `POST /reorder-recommendations/{id}/dismiss` | INT-01…05 |
 | Ops | `GET /notifications`, `POST /notifications/{id}/read`; `GET /healthz · readyz · metrics` | UI-06/07, OPS-01 |
@@ -1127,9 +1133,9 @@ python -m pip install -e apps/api
 make demo
 ```
 
-The demo uses its own loopback PostgreSQL and Redis services. It applies migrations, seeds 10 cafés and 15 suppliers, and imports one daily consumption entry per café for January 2024 through June 2025. Seed 42 controls the consumption quantities. Each `make demo` run places and receives one new 10 kg Arabica order in the demo database. `make demo-seed` loads the same fixtures without a purchase. Repeating it preserves existing orders and inventory changes.
+The demo uses its own loopback PostgreSQL and Redis services. It applies migrations, seeds 10 cafés and 15 suppliers, and imports one daily consumption entry per café for January 2024 through June 2025. Seed 42 controls the consumption quantities. Each `make demo` run receives a 10 kg manual Arabica order and exercises a partial pool, stock failure with solo drafts, and a declined half-kilo allocation in the demo database. `make demo-seed` loads the same fixtures without a purchase. Repeating it preserves existing orders and inventory changes.
 
-For a manual walkthrough, run `make demo-serve` and open [the local API docs](http://127.0.0.1:8001/docs). Use `demo-cafe-01@example.com` for the buyer and `demo-supplier-01@example.com` and `demo-supplier-02@example.com` for the suppliers. Their shared local demo password is `ventureos-local-demo-password`. Call `POST /auth/login` for each account. Paste the returned access token in Swagger's **Authorize** dialog when switching between actors. Use a new UUID in `Idempotency-Key` for each mutation and reuse it if retrying the same request.
+For a manual walkthrough, run `make demo-serve` to start the API and worker and open [the local API docs](http://127.0.0.1:8001/docs). Use `demo-cafe-01@example.com` for the buyer and `demo-supplier-01@example.com` and `demo-supplier-02@example.com` for the suppliers. Their shared local demo password is `ventureos-local-demo-password`. Call `POST /auth/login` for each account. Paste the returned access token in Swagger's **Authorize** dialog when switching between actors. Use a new UUID in `Idempotency-Key` for each mutation and reuse it if retrying the same request.
 
 1. As the buyer, open `GET /items` and copy the Arabica item ID. Search for `arabica` in category `demo-coffee` using `kg` and quantity `10`. Save the product and tenant IDs for suppliers 01 and 02.
 2. Create an RFQ for the item with quantity `10`, unit-price budget `650`, and an offset-bearing `needed_by` timestamp six days ahead. Open it using the invitations endpoint and the two supplier tenant IDs.

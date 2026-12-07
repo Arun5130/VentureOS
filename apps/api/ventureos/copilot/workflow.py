@@ -178,16 +178,20 @@ def propose(conn, actor, session_id, terms, trace, *, interpretation: provider.I
     payload = draft.model_dump(mode="json")
     if interpretation is None:
         _charge_stub_usage(conn, session_id, payload)
+    response = issue_approval(conn, actor, session_id, tools.SAVE.name, payload)
+    message(conn, actor, session_id, "assistant", response)
+    return response
+
+
+def issue_approval(conn, actor, session_id, action, payload) -> dict:
     approval_id, payload_hash = uuid7(), digest(payload)
     expires_at, = conn.execute("""
         INSERT INTO action_approvals (id, session_id, user_id, tenant_id, action, payload, payload_hash)
         VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING expires_at
-    """, (approval_id, session_id, actor.user_id, actor.tenant_id, tools.SAVE.name,
+    """, (approval_id, session_id, actor.user_id, actor.tenant_id, action,
           Jsonb(payload), payload_hash)).fetchone()
-    response = {"approval_id": str(approval_id), "payload": payload, "payload_hash": payload_hash,
-                "expires_at": expires_at.isoformat()}
-    message(conn, actor, session_id, "assistant", response)
-    return response
+    return {"approval_id": str(approval_id), "payload": payload, "payload_hash": payload_hash,
+            "expires_at": expires_at.isoformat()}
 
 
 def check_expiry(conn, approval_id):
@@ -198,7 +202,7 @@ def check_expiry(conn, approval_id):
         raise tools.Refusal("APPROVAL_EXPIRED")
 
 
-def decide(conn, actor, approval_id, expected_hash, *, approve, key, trace) -> dict:
+def lock_approval(conn, approval_id, expected_hash, *, action_name: str) -> tuple:
     row = conn.execute("""
         SELECT session_id, action, payload, payload_hash, status
         FROM action_approvals WHERE id = %s FOR UPDATE
@@ -211,8 +215,13 @@ def decide(conn, actor, approval_id, expected_hash, *, approve, key, trace) -> d
     if status != "pending":
         raise tools.Refusal("APPROVAL_USED")
     check_expiry(conn, approval_id)
-    if action != tools.SAVE.name or stored_hash != expected_hash or digest(payload) != stored_hash:
+    if action != action_name or stored_hash != expected_hash or digest(payload) != stored_hash:
         raise tools.Refusal("APPROVAL_MISMATCH")
+    return session_id, payload
+
+
+def decide(conn, actor, approval_id, expected_hash, *, approve, key, trace) -> dict:
+    session_id, payload = lock_approval(conn, approval_id, expected_hash, action_name=tools.SAVE.name)
     turn = start_turn(conn, actor, session_id, {"approval_id": str(approval_id),
                       "decision": "approve" if approve else "reject", "payload_hash": expected_hash}, trace)
     if not approve:

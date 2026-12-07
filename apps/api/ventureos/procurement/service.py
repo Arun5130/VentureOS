@@ -111,7 +111,7 @@ def supplier_rfqs(conn: Connection, supplier_id: UUID) -> list[dict]:
     with conn.cursor(row_factory=dict_row) as cursor:
         rows = cursor.execute("""
             SELECT r.* FROM rfqs r JOIN rfq_invitations i ON i.rfq_id = r.id
-            WHERE i.supplier_tenant_id = %s AND r.status <> 'draft'
+            WHERE i.supplier_tenant_id = %s AND r.kind = 'individual' AND r.status <> 'draft'
             ORDER BY r.created_at DESC, r.id
         """, (supplier_id,)).fetchall()
     requests = {row["id"]: row | {"quotes": [], "counter_offers": []} for row in rows}
@@ -209,11 +209,11 @@ def _quote(conn: Connection, supplier_id: UUID, quote_id: UUID) -> dict:
 
 def submit_quote(
     conn: Connection, supplier_id: UUID, user_id: UUID, rfq_id: UUID, terms: dict, *,
-    trace: str | None, previous_id: UUID | None = None,
+    trace: str | None, previous_id: UUID | None = None, kind: str = "individual",
 ) -> dict:
     _lock_rfq(conn, rfq_id)
     rfq = _rfq(conn, rfq_id)
-    if not conn.execute("SELECT app_is_rfq_supplier(%s)", (rfq_id,)).fetchone()[0]:
+    if rfq["kind"] != kind or not conn.execute("SELECT app_is_rfq_supplier(%s)", (rfq_id,)).fetchone()[0]:
         raise RfqNotFound
     now = _now(conn)
     if rfq["status"] != "open" or rfq["response_deadline"] <= now:
@@ -241,6 +241,16 @@ def submit_quote(
     ):
         raise InvalidQuoteTerms
 
+    if kind == "pool":
+        tier = catalog.price_for_quantity(conn, product["id"], terms["quantity"])
+        if (
+            terms["quantity"] > rfq["quantity"] or tier is None or terms["unit_price"] != tier
+            or not rfq["response_deadline"] < terms["delivery_by"] <= rfq["needed_by"]
+            or any(product["specs"].get(key) != rfq["specs"].get(key)
+                   for key in critical_spec_keys(conn, rfq["category_code"]))
+        ):
+            raise InvalidQuoteTerms
+
     if previous_id is not None:
         conn.execute("""
             UPDATE quotes SET status = 'superseded', superseded_at = %s WHERE id = %s
@@ -261,7 +271,9 @@ def revise_quote(
     conn: Connection, supplier_id: UUID, user_id: UUID, quote_id: UUID, terms: dict, *, trace: str | None,
 ) -> dict:
     previous = _quote(conn, supplier_id, quote_id)
-    return submit_quote(conn, supplier_id, user_id, previous["rfq_id"], terms, trace=trace, previous_id=quote_id)
+    kind = _rfq(conn, previous["rfq_id"])["kind"]
+    return submit_quote(conn, supplier_id, user_id, previous["rfq_id"], terms, trace=trace, previous_id=quote_id,
+                        kind=kind)
 
 
 class QuoteExpired(Exception):
@@ -300,7 +312,8 @@ def close_rfq(conn: Connection, buyer_id: UUID, rfq_id: UUID, *, trace: str | No
 
 def expire_due_rfqs(conn: Connection) -> None:
     due = conn.execute("""
-        SELECT id, tenant_id FROM rfqs WHERE status = 'open' AND response_deadline <= statement_timestamp()
+        SELECT id, tenant_id FROM rfqs
+        WHERE kind = 'individual' AND status = 'open' AND response_deadline <= statement_timestamp()
         ORDER BY response_deadline, id LIMIT 100
     """).fetchall()
     for rfq_id, tenant_id in due:
@@ -315,7 +328,7 @@ def expire_due_rfqs(conn: Connection) -> None:
                 """, (uuid7(), rfq_id, tenant_id, Jsonb({"rfq_id": str(rfq_id), "status": "closed_expired"})))
 
 
-def _critical_keys(conn: Connection, category_code: str) -> set[str]:
+def critical_spec_keys(conn: Connection, category_code: str) -> set[str]:
     return {
         key for key, in conn.execute("""
             SELECT key FROM category_spec_keys WHERE category_code = %s AND critical
@@ -333,7 +346,7 @@ def compare_quotes(conn: Connection, buyer_id: UUID, rfq_id: UUID) -> dict:
             WHERE supplier_tenant_id = ANY(%s)
         """, ([quote["supplier_tenant_id"] for quote in quotes],))
     }
-    return scoring.rank_quotes(rfq, quotes, products, metrics, _critical_keys(conn, rfq["category_code"]), _now(conn))
+    return scoring.rank_quotes(rfq, quotes, products, metrics, critical_spec_keys(conn, rfq["category_code"]), _now(conn))
 
 
 def list_orders(
@@ -408,7 +421,7 @@ def accept_quote(conn: Connection, buyer_id: UUID, quote_id: UUID, *, trace: str
     # The reservation holds the product row lock while eligibility is rechecked.
     products = catalog.quote_product_facts(conn, [quote["product_id"]])
     reasons = scoring.rejection_reasons(
-        rfq, quote, products.get(quote["product_id"]), _critical_keys(conn, rfq["category_code"]), _now(conn),
+        rfq, quote, products.get(quote["product_id"]), critical_spec_keys(conn, rfq["category_code"]), _now(conn),
     )
     if reasons:
         raise {"RFQ_CLOSED": RfqClosed, "QUOTE_INACTIVE": QuoteExpired}.get(reasons[0], QuoteIneligible)
@@ -451,6 +464,10 @@ class OrderHoldUnavailable(Exception):
     """The order does not have a matching active stock reservation."""
 
 
+class PoolOrderBuyerCancellationForbidden(Exception):
+    pass
+
+
 class PurchaseOrderNotCancellable(Exception):
     """The order cannot be cancelled in its current state."""
 
@@ -476,7 +493,7 @@ def receive_order(
     order = _lock_party_order(
         conn, po_id, buyer_id, supply=False, states=("created", "flagged"), invalid_state=PurchaseOrderNotReceivable,
     )
-    request = _rfq(conn, order["rfq_id"], buyer_id=buyer_id)
+    request = _rfq(conn, order["rfq_id"], buyer_id=buyer_id if order["pool_id"] is None else None)
     item = inventory.get_item(conn, order["buyer_item_id"], lock=True, include_archived=True)
     if (item["category_code"], item["base_unit"]) != (request["category_code"], request["base_unit"]):
         raise ReceiptItemMismatch
@@ -524,6 +541,12 @@ def record_receipt_metrics(conn: Connection, event_id: UUID, po_id: UUID, buyer_
 def cancel_order(
     conn: Connection, tenant_id: UUID, po_id: UUID, *, supply: bool, reason: str | None, trace: str | None,
 ) -> dict:
+    if not supply:
+        existing = get_order(conn, po_id)
+        if existing["buyer_tenant_id"] != tenant_id:
+            raise PurchaseOrderNotFound
+        if existing["pool_id"] is not None:
+            raise PoolOrderBuyerCancellationForbidden
     order = _lock_party_order(
         conn, po_id, tenant_id, supply=supply, states=("created", "flagged") if supply else ("created",),
         invalid_state=PurchaseOrderNotCancellable,
@@ -664,7 +687,7 @@ def create_counter_recommendation(
     quote = _counter_quote(conn, buyer_id, rfq, quote_id, now)
     quotes = _quotes(conn, [rfq_id])
     products = catalog.quote_product_facts(conn, [row["product_id"] for row in quotes])
-    critical_keys = _critical_keys(conn, rfq["category_code"])
+    critical_keys = critical_spec_keys(conn, rfq["category_code"])
     if not scoring.counter_quote_eligible(rfq, quote, products.get(quote["product_id"]), critical_keys, now):
         raise CounterRecommendationUnavailable
 
@@ -711,7 +734,7 @@ def send_counter_recommendation(
     now = _now(conn)
     quote = _counter_quote(conn, buyer_id, rfq, recommendation["quote_id"], now)
     product = catalog.quote_product_facts(conn, [quote["product_id"]]).get(quote["product_id"])
-    if not scoring.counter_quote_eligible(rfq, quote, product, _critical_keys(conn, rfq["category_code"]), now):
+    if not scoring.counter_quote_eligible(rfq, quote, product, critical_spec_keys(conn, rfq["category_code"]), now):
         raise CounterRecommendationUnavailable
 
     with conn.cursor(row_factory=dict_row) as cursor:
@@ -733,3 +756,202 @@ def send_counter_recommendation(
         "recommended_unit_price": str(sent["recommended_unit_price"]),
     }, trace)
     return sent
+
+
+def create_pool_rfq(conn: Connection, pool: dict, supplier_ids: list[UUID]) -> UUID:
+    rfq_id = uuid7()
+    conn.execute("""
+        INSERT INTO rfqs (id, kind, pool_id, category_code, specs, base_unit, quantity,
+                          needed_by, response_deadline, status, region_lat, region_lng, region_radius_km)
+        VALUES (%s, 'pool', %s, %s, %s, %s, %s, %s, clock_timestamp() + interval '48 hours', 'open',
+                round(%s::numeric, 1), round(%s::numeric, 1), %s)
+    """, (rfq_id, pool["id"], pool["category_code"], Jsonb(pool["specs"]), pool["base_unit"],
+          pool["target_qty"], pool["needed_by"], pool["region_center_lat"], pool["region_center_lng"], pool["radius_km"]))
+    with conn.cursor() as cursor:
+        cursor.executemany(
+            "INSERT INTO rfq_invitations (id, rfq_id, supplier_tenant_id) VALUES (%s,%s,%s)",
+            [(uuid7(), rfq_id, supplier_id) for supplier_id in supplier_ids],
+        )
+    return rfq_id
+
+
+def create_solo_rfqs_from_commitments(conn: Connection, commitments: list[dict]) -> dict[UUID, UUID]:
+    drafts = {}
+    for commitment in commitments:
+        rfq_id = uuid7()
+        conn.execute("""
+            INSERT INTO rfqs (id, tenant_id, buyer_item_id, created_by, category_code, specs, base_unit, quantity,
+                              needed_by, response_deadline)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp() + interval '7 days')
+        """, (rfq_id, commitment["buyer_tenant_id"], commitment["buyer_item_id"], commitment["created_by"],
+              commitment["category_code"], Jsonb(commitment["specs"]), commitment["base_unit"],
+              commitment["desired_qty"], commitment["needed_by"]))
+        drafts[commitment["id"]] = rfq_id
+    return drafts
+
+
+def supplier_pool_rfqs(conn: Connection, supplier_id: UUID) -> list[dict]:
+    with conn.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute("""
+            SELECT r.id, r.category_code, r.specs, r.base_unit, r.quantity, r.needed_by, r.response_deadline,
+                   r.status, round(r.region_lat::numeric, 1) AS region_lat,
+                   round(r.region_lng::numeric, 1) AS region_lng, r.region_radius_km
+            FROM rfqs r JOIN rfq_invitations i ON i.rfq_id = r.id
+            WHERE i.supplier_tenant_id = %s AND r.kind = 'pool'
+            ORDER BY r.created_at DESC, r.id
+        """, (supplier_id,)).fetchall()
+
+
+def ranked_pool_quotes(conn: Connection, rfq_id: UUID, *, eligible) -> list[tuple[dict, dict]]:
+    _lock_rfq(conn, rfq_id)
+    rfq = _rfq(conn, rfq_id)
+    now = _now(conn)
+    if rfq["status"] != "open" or rfq["response_deadline"] > now:
+        return []
+    quotes = _quotes(conn, [rfq_id])
+    products = catalog.quote_product_facts(conn, [quote["product_id"] for quote in quotes])
+    candidates = {
+        quote["id"]: quote for quote in quotes
+        if quote["product_id"] in products and eligible(quote, products[quote["product_id"]])
+    }
+    metrics = {
+        supplier: (on_time, total) for supplier, on_time, total in conn.execute("""
+            SELECT supplier_tenant_id, on_time_full_receipts, terminal_outcomes FROM supplier_metrics
+            WHERE supplier_tenant_id = ANY(%s)
+        """, ([quote["supplier_tenant_id"] for quote in candidates.values()],))
+    }
+    ranked = scoring.rank_quotes(rfq, list(candidates.values()), products, metrics,
+                                 critical_spec_keys(conn, rfq["category_code"]), now, check_stock=False)
+    return [(candidates[row["quote_id"]], row) for row in ranked["ranked"]]
+
+
+def pool_rfq_progress(conn: Connection, rfq_id: UUID) -> tuple[bool, bool]:
+    due, quoted = conn.execute("""
+        SELECT r.response_deadline <= clock_timestamp(),
+               EXISTS (SELECT 1 FROM quotes q WHERE q.rfq_id = r.id AND q.status = 'active')
+        FROM rfqs r WHERE r.id = %s AND r.kind = 'pool'
+    """, (rfq_id,)).fetchone()
+    return due, quoted
+
+
+def hold_pool_quote(conn: Connection, pool_id: UUID, quote: dict, deadline: datetime, *, eligible) -> UUID | None:
+    # Roll back the attempted reservation if the product changed while acquiring its row lock.
+    with conn.transaction() as attempt:
+        hold_id = catalog.reserve_pool_stock(conn, quote, pool_id, deadline)
+        if hold_id is None:
+            return None
+        now = _now(conn)
+        rfq = _rfq(conn, quote["rfq_id"])
+        product = catalog.quote_product_facts(conn, [quote["product_id"]]).get(quote["product_id"])
+        if (deadline <= now or scoring.rejection_reasons(rfq, quote, product,
+                critical_spec_keys(conn, rfq["category_code"]), now) or not eligible(quote, product)):
+            attempt.force_rollback = True
+            return None
+        return hold_id
+
+
+def close_pool_rfq(conn: Connection, rfq_id: UUID, *, hold_id: UUID | None, reason: str) -> None:
+    _lock_rfq(conn, rfq_id)
+    if hold_id is not None:
+        catalog.release_pool_stock(conn, hold_id, reason=reason)
+    conn.execute("""
+        UPDATE quotes SET status = 'expired' WHERE rfq_id = %s AND status = 'active'
+    """, (rfq_id,))
+    conn.execute("""
+        UPDATE rfqs SET status = 'closed_expired', closed_at = clock_timestamp(), updated_at = clock_timestamp()
+        WHERE id = %s AND kind = 'pool' AND status = 'open'
+    """, (rfq_id,))
+
+
+def convert_pool_quote(conn: Connection, pool: dict, allocations: list[dict]) -> dict[UUID, UUID]:
+    rfq_id = pool["pool_rfq_id"]
+    _lock_rfq(conn, rfq_id)
+    quote = next(q for q in _quotes(conn, [rfq_id]) if q["id"] == pool["selected_quote_id"])
+    catalog.release_pool_stock(conn, pool["hold_id"], reason="converted", convert=True)
+    orders = {}
+    for share in allocations:
+        po_id = uuid7()
+        qty = share["allocated_qty"]
+        net, tax, total = _order_totals(quote | {"quantity": qty})
+        conn.execute("""
+            INSERT INTO purchase_orders (id, quote_id, rfq_id, pool_id, pool_allocation_id, buyer_tenant_id,
+                                         buyer_item_id, supplier_tenant_id, product_id, quantity, unit_price,
+                                         gst_rate, line_net, line_tax, line_total, delivery_deadline)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        """, (po_id, quote["id"], rfq_id, pool["id"], share["id"], share["buyer_tenant_id"],
+              share["buyer_item_id"], quote["supplier_tenant_id"], quote["product_id"], qty, quote["unit_price"],
+              quote["gst_rate"], net, tax, total, quote["delivery_by"]))
+        catalog.insert_pool_order_hold(conn, po_id, quote, qty)
+        orders[share["commitment_id"]] = po_id
+    conn.execute("""
+        UPDATE quotes SET status = 'superseded', superseded_at = clock_timestamp()
+        WHERE rfq_id = %s AND id <> %s AND status = 'active'
+    """, (rfq_id, quote["id"]))
+    conn.execute("UPDATE quotes SET status = 'accepted' WHERE id = %s", (quote["id"],))
+    conn.execute("""
+        UPDATE rfqs SET status = 'accepted', accepted_quote_id = %s, closed_at = clock_timestamp(),
+                        updated_at = clock_timestamp() WHERE id = %s
+    """, (quote["id"], rfq_id))
+    return orders
+
+
+def pool_orders_terminal(conn: Connection, pool_id: UUID) -> bool:
+    exists, active = conn.execute("""
+        SELECT count(*) > 0, count(*) FILTER (WHERE status IN ('created','flagged')) > 0
+        FROM purchase_orders WHERE pool_id = %s
+    """, (pool_id,)).fetchone()
+    return exists and not active
+
+
+def pool_commitment_item(conn: Connection, tenant_id: UUID, item_id: UUID) -> dict:
+    item = inventory.get_item(conn, item_id, lock=True)
+    if item["tenant_id"] != tenant_id:
+        raise inventory.ItemNotFound
+    return item
+
+
+def check_pool_order_items(conn: Connection, commitments: list[dict]) -> bool:
+    with conn.cursor(row_factory=dict_row) as cursor:
+        items = {row["id"]: row for row in cursor.execute("""
+            SELECT id, tenant_id, category_code, base_unit, specs FROM items
+            WHERE id = ANY(%s) AND archived_at IS NULL ORDER BY id FOR SHARE
+        """, ([row["buyer_item_id"] for row in commitments],))}
+    return all(
+        (item := items.get(row["buyer_item_id"])) is not None
+        and item["tenant_id"] == row["buyer_tenant_id"]
+        and all(item[field] == row[field] for field in ("category_code", "base_unit", "specs"))
+        for row in commitments
+    )
+
+
+def pool_quote_step(conn: Connection, product_id: UUID) -> Decimal:
+    return catalog.quote_product_facts(conn, [product_id])[product_id]["allocation_step"]
+
+
+def pool_order_amounts(quote: dict, quantity: Decimal) -> tuple[Decimal, Decimal, Decimal]:
+    return _order_totals(quote | {"quantity": quantity})
+
+
+def pool_order_amounts_fit(quote: dict, quantities) -> bool:
+    return all(pool_order_amounts(quote, qty)[2] < Decimal("1000000000000") for qty in quantities)
+
+
+def supplier_pool_quotes(conn: Connection, tenant_id: UUID, rfq_id: UUID) -> list[dict]:
+    rfq = _rfq(conn, rfq_id)
+    if rfq["kind"] != "pool" or not conn.execute("SELECT app_is_rfq_supplier(%s)", (rfq_id,)).fetchone()[0]:
+        raise RfqNotFound
+    return _quotes(conn, [rfq_id], tenant_id)
+
+
+def pool_award_stale_reason(conn: Connection, pool: dict) -> str | None:
+    _lock_rfq(conn, pool["pool_rfq_id"])
+    rfq = _rfq(conn, pool["pool_rfq_id"])
+    quote = next(q for q in _quotes(conn, [rfq["id"]]) if q["id"] == pool["selected_quote_id"])
+    product = catalog.held_pool_product(conn, quote["product_id"])
+    if quote["delivery_by"] <= _now(conn):
+        return "delivery_deadline"
+    critical = critical_spec_keys(conn, rfq["category_code"])
+    if (product is None or any(product[field] != rfq[field] for field in ("category_code", "base_unit"))
+            or any(product["specs"].get(key) != rfq["specs"].get(key) for key in critical)):
+        return "product_changed"
+    return None

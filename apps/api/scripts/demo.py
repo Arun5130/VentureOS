@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from random import Random
 from secrets import token_hex
+from threading import Event, Thread
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from alembic import command
@@ -15,13 +16,17 @@ from fastapi.testclient import TestClient
 from psycopg import Connection, connect
 import uvicorn
 
+from ventureos.fairmatch import service as fairmatch
 from ventureos.identity.http import AuthSettings
 from ventureos.identity.service import Registration, signup
 from ventureos.main import create_app
+from ventureos.platform.worker import run
+from ventureos.worker import subscriptions_for, sweep
 
 DEMO_PASSWORD = "ventureos-local-demo-password"
 DEMO_DB = "127.0.0.1:55436/ventureos_demo"
 MIGRATOR_DSN = f"postgresql://postgres:ventureos-demo-db@{DEMO_DB}"
+WORKER_DSN = f"postgresql://app_worker:ventureos-test@{DEMO_DB}"
 HISTORY_START = date(2024, 1, 1)
 HISTORY_END = date(2025, 7, 1)
 HISTORY_DAYS = (HISTORY_END - HISTORY_START).days
@@ -244,6 +249,106 @@ def cafe_story(client: TestClient, buyer: dict, item: dict, suppliers: list) -> 
     print(f"Buyer stock {stock_before} → {new_stock} kg. Supplier on hand {starting_product['on_hand']} → {final_product['on_hand']} kg.")
 
 
+def pool_story(client: TestClient, db: Connection, worker: Connection, cafes: list, suppliers: list) -> None:
+    buyers = cafes[:3]
+    drained, runner_up = suppliers[:2]
+    now = datetime.now(UTC)
+
+    def pool_with_quotes(quoting: list[tuple[dict, dict]]) -> tuple[str, list[str]]:
+        commitments = [
+            request(client, "POST", "/pools/commitments", 201, actor=buyer, json={
+                "buyer_item_id": item["id"], "desired_qty": "3", "min_qty": "2",
+                "needed_by": (now + timedelta(days=7)).isoformat(), "latitude": 12.97, "longitude": 77.59,
+            })
+            for buyer, item in buyers
+        ]
+        fairmatch.sweep(worker)
+        buyer = buyers[0][0]
+        active = request(client, "GET", "/pools/commitments", 200, actor=buyer)
+        pool_id = next(row["pool_id"] for row in active if row["id"] == commitments[0]["id"])
+        rfq_id, = db.execute("SELECT pool_rfq_id FROM demand_pools WHERE id = %s", (pool_id,)).fetchone()
+        quotes = [
+            request(client, "POST", f"/pool-rfqs/{rfq_id}/quotes", 201, actor=supplier, json={
+                "product_id": product["id"], "quantity": "7", "unit_price": product["tiers"][0]["unit_price"],
+                "lead_time_days": product["lead_time_days"],
+                "delivery_by": (now + timedelta(days=max(3, product["lead_time_days"]))).isoformat(),
+            })["id"]
+            for supplier, product in quoting
+        ]
+        # Advance the clock boundary for this newly created demo RFQ only.
+        db.execute("UPDATE rfqs SET response_deadline = clock_timestamp() WHERE id = %s", (rfq_id,))
+        fairmatch.sweep(worker)
+        return pool_id, quotes
+
+    def decide(pool_id, actor, decision):
+        path = f"/pools/{pool_id}/allocations"
+        review = request(client, "POST", f"{path}/review", 201, actor=actor)
+        request(client, "POST", f"{path}/{decision}", 200, actor=actor, json={
+            "approval_id": review["approval_id"], "payload_hash": review["payload_hash"],
+        })
+
+    def shares(pool_id):
+        quantities = {}
+        for buyer, _ in buyers:
+            detail = request(client, "GET", f"/pools/{pool_id}", 200, actor=buyer)
+            quantities[detail["commitment"]["id"]] = detail["allocation"]["allocated_qty"]
+        return [quantities[str(commitment_id)] for commitment_id, in db.execute("""
+            SELECT id FROM pool_commitments WHERE pool_id = %s ORDER BY created_at, id
+        """, (pool_id,))]
+
+
+    drained_actor, drained_product = drained
+    drained_path = f"/supplier/products/{drained_product['id']}"
+    runner_actor, runner_product = runner_up
+    runner_path = f"/supplier/products/{runner_product['id']}"
+    catalog = request(client, "GET", "/supplier/products", 200, actor=drained_actor)
+    original_stock = next(row["on_hand"] for row in catalog if row["id"] == drained_product["id"])
+    request(client, "PATCH", drained_path, 200, actor=drained_actor, json={"on_hand": "0"})
+    try:
+        pool_id, quotes = pool_with_quotes([drained, runner_up])
+        selected, = db.execute("SELECT selected_quote_id::text FROM demand_pools WHERE id = %s", (pool_id,)).fetchone()
+        fine_shares = shares(pool_id)
+        if selected != quotes[1] or fine_shares != ["2.334", "2.333", "2.333"]:
+            raise RuntimeError("The runner-up should supply the partial pool in 0.001 kg steps")
+        for buyer, _ in buyers:
+            decide(pool_id, buyer, "approve")
+        fairmatch.sweep(worker)
+        for buyer, item in buyers:
+            orders = request(client, "GET", "/pos", 200, actor=buyer)
+            order = next(row for row in orders if row["pool_id"] == pool_id and row["buyer_item_id"] == item["id"])
+            request(client, "POST", f"/pos/{order['id']}/receive", 201, actor=buyer)
+        fairmatch.sweep(worker)
+        if request(client, "GET", f"/pools/{pool_id}", 200, actor=buyers[0][0])["status"] != "fulfilled":
+            raise RuntimeError("The partial pool should be fulfilled after all three receipts")
+        print(f"Partial pool: drained top-ranked supplier skipped. Received {' / '.join(fine_shares)} kg.")
+
+        pool_id, _ = pool_with_quotes([drained])
+        for buyer, item in buyers:
+            detail = request(client, "GET", f"/pools/{pool_id}", 200, actor=buyer)
+            draft_id = detail["commitment"]["fallback_rfq_id"]
+            if detail["expiry_reason"] != "stock_unavailable" or not draft_id:
+                raise RuntimeError("A pool without holdable stock should produce solo drafts")
+            draft = request(client, "GET", f"/rfqs/{draft_id}", 200, actor=buyer)
+            if draft["buyer_item_id"] != item["id"] or draft["status"] != "draft":
+                raise RuntimeError("The solo draft should preserve the buyer's selected item")
+        print("Hold-fail fallback: three private solo drafts created.")
+
+        request(client, "PATCH", runner_path, 200, actor=runner_actor, json={"allocation_step": "0.500"})
+        try:
+            pool_id, _ = pool_with_quotes([runner_up])
+            half_shares = shares(pool_id)
+            if half_shares != ["2.500", "2.500", "2.000"]:
+                raise RuntimeError("The allocation must use the catalog's 0.5 kg step")
+            decide(pool_id, buyers[0][0], "decline")
+            fairmatch.sweep(worker)
+            print(f"Half-kilo steps: {' / '.join(half_shares)} kg. Decline released the pool hold.")
+        finally:
+            request(client, "PATCH", runner_path, 200, actor=runner_actor,
+                    json={"allocation_step": runner_product["allocation_step"]})
+    finally:
+        request(client, "PATCH", drained_path, 200, actor=drained_actor, json={"on_hand": original_stock})
+
+
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
@@ -264,9 +369,19 @@ def main() -> None:
             cafes, suppliers = seed(db, auth, client)
             if not args.seed_only and not args.serve:
                 cafe_story(client, *cafes[0], suppliers=suppliers[:2])
+                with connect(WORKER_DSN, autocommit=True) as worker:
+                    pool_story(client, db, worker, cafes, suppliers)
     if args.serve:
         print("Demo API docs at http://127.0.0.1:8001/docs")
-        uvicorn.run(create_app(config), host="127.0.0.1", port=8001)
+        stop = Event()
+        worker = Thread(target=run, args=(WORKER_DSN, stop),
+                        kwargs={"subscriptions": subscriptions_for(None), "sweep": sweep})
+        worker.start()
+        try:
+            uvicorn.run(create_app(config), host="127.0.0.1", port=8001)
+        finally:
+            stop.set()
+            worker.join()
 
 
 if __name__ == "__main__":

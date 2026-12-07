@@ -157,6 +157,7 @@ class PurchaseOrder(BaseModel):
     id: UUID
     quote_id: UUID
     rfq_id: UUID
+    pool_id: UUID | None = None
     buyer_tenant_id: UUID
     buyer_item_id: UUID | None = None
     supplier_tenant_id: UUID

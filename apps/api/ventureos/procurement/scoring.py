@@ -26,11 +26,12 @@ def rejection_reasons(
     rfq: dict, quote: dict, product: dict | None, critical_keys: set[str], now: datetime,
 ) -> list[str]:
     reasons = []
-    if rfq["status"] != "open" or rfq["response_deadline"] <= now:
+    is_pool = rfq.get("kind") == "pool"
+    if rfq["status"] != "open" or (not is_pool and rfq["response_deadline"] <= now):
         reasons.append("RFQ_CLOSED")
     if quote["status"] != "active" or quote["valid_until"] <= now:
         reasons.append("QUOTE_INACTIVE")
-    if quote["quantity"] != rfq["quantity"]:
+    if (is_pool and quote["quantity"] > rfq["quantity"]) or (not is_pool and quote["quantity"] != rfq["quantity"]):
         reasons.append("QUANTITY_MISMATCH")
     if not now < quote["delivery_by"] <= rfq["needed_by"]:
         reasons.append("DELIVERY_OUTSIDE_WINDOW")
@@ -48,14 +49,15 @@ def rejection_reasons(
 
 
 def rank_quotes(
-    rfq: dict, quotes: list[dict], products: dict, metrics: dict, critical_keys: set[str], now: datetime,
+    rfq: dict, quotes: list[dict], products: dict, metrics: dict, critical_keys: set[str], now: datetime, *,
+    check_stock: bool = True,
 ) -> dict:
     eligible = []
     excluded = []
     for quote in quotes:
         product = products.get(quote["product_id"])
         reasons = rejection_reasons(rfq, quote, product, critical_keys, now)
-        if product is not None and product["available"] < quote["quantity"]:
+        if check_stock and product is not None and product["available"] < quote["quantity"]:
             reasons.append("INSUFFICIENT_STOCK")
         if reasons:
             excluded.append({"quote_id": quote["id"], "reasons": reasons})

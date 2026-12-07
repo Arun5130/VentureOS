@@ -21,6 +21,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Admin Notifications */
+        get: operations["list_admin_notifications_admin_notifications_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/notifications/{notification_id}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Mark Admin Read */
+        post: operations["mark_admin_read_admin_notifications__notification_id__read_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/pos/{po_id}/resolve": {
         parameters: {
             query?: never;
@@ -538,6 +572,127 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/pool-rfqs/{rfq_id}/quotes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Supplier Pool Quotes */
+        get: operations["supplier_pool_quotes_pool_rfqs__rfq_id__quotes_get"];
+        put?: never;
+        /** Submit Quote */
+        post: operations["submit_quote_pool_rfqs__rfq_id__quotes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pools/commitments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Commitments */
+        get: operations["list_commitments_pools_commitments_get"];
+        put?: never;
+        /** Create Commitment */
+        post: operations["create_commitment_pools_commitments_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pools/commitments/{commitment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Withdraw Commitment */
+        delete: operations["withdraw_commitment_pools_commitments__commitment_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pools/{pool_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Pool */
+        get: operations["get_pool_pools__pool_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pools/{pool_id}/allocations/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve */
+        post: operations["approve_pools__pool_id__allocations_approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pools/{pool_id}/allocations/decline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Decline */
+        post: operations["decline_pools__pool_id__allocations_decline_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pools/{pool_id}/allocations/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Review */
+        post: operations["review_pools__pool_id__allocations_review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/pos": {
         parameters: {
             query?: never;
@@ -828,6 +983,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/supplier/pool-rfqs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Supplier Pool Rfqs */
+        get: operations["supplier_pool_rfqs_supplier_pool_rfqs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/supplier/products": {
         parameters: {
             query?: never;
@@ -1028,6 +1200,8 @@ export interface components {
             line_tax: string;
             /** Line Total */
             line_total: string;
+            /** Pool Id */
+            pool_id?: string | null;
             /**
              * Product Id
              * Format: uuid
@@ -1074,6 +1248,88 @@ export interface components {
                 "registered_phone" | "verified_business_contact" | "in_person",
                 "registered_phone" | "verified_business_contact" | "in_person"
             ];
+        };
+        /** Allocation */
+        Allocation: {
+            /** Allocated Qty */
+            allocated_qty: string;
+            /** Allocation Step */
+            allocation_step: string;
+            /** Gst Rate */
+            gst_rate: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Rule Version */
+            rule_version: string;
+            /** Status */
+            status: string;
+            /** Unit Price */
+            unit_price: string;
+        };
+        /** AllocationPayload */
+        AllocationPayload: {
+            /** Acceptance Deadline */
+            acceptance_deadline: string;
+            /**
+             * Allocation Id
+             * Format: uuid
+             */
+            allocation_id: string;
+            /**
+             * Base Unit
+             * @enum {string}
+             */
+            base_unit: "kg" | "L" | "unit";
+            /**
+             * Buyer Item Id
+             * Format: uuid
+             */
+            buyer_item_id: string;
+            /** Category Code */
+            category_code: string;
+            /**
+             * Currency
+             * @constant
+             */
+            currency: "INR";
+            /** Delivery By */
+            delivery_by: string;
+            /** Gst Rate */
+            gst_rate: string;
+            /** Item Name */
+            item_name: string;
+            /** Line Net */
+            line_net: string;
+            /** Line Tax */
+            line_tax: string;
+            /** Line Total */
+            line_total: string;
+            /**
+             * Pool Id
+             * Format: uuid
+             */
+            pool_id: string;
+            /** Quantity */
+            quantity: string;
+            /**
+             * Quote Id
+             * Format: uuid
+             */
+            quote_id: string;
+            /** Specs */
+            specs: {
+                [key: string]: string;
+            };
+            /**
+             * Supplier Tenant Id
+             * Format: uuid
+             */
+            supplier_tenant_id: string;
+            /** Unit Price */
+            unit_price: string;
         };
         /** BuyerMessage */
         BuyerMessage: {
@@ -1199,6 +1455,69 @@ export interface components {
              * @constant
              */
             status: "clarification_required";
+        };
+        /** Commitment */
+        Commitment: {
+            /**
+             * Base Unit
+             * @enum {string}
+             */
+            base_unit: "kg" | "L" | "unit";
+            /**
+             * Buyer Item Id
+             * Format: uuid
+             */
+            buyer_item_id: string;
+            /** Category Code */
+            category_code: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Desired Qty */
+            desired_qty: string;
+            /** Fallback Rfq Id */
+            fallback_rfq_id: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Item Name */
+            item_name: string;
+            /** Min Qty */
+            min_qty: string;
+            /**
+             * Needed By
+             * Format: date-time
+             */
+            needed_by: string;
+            /** Pool Id */
+            pool_id: string | null;
+            /** Status */
+            status: string;
+        };
+        /** CommitmentCreate */
+        CommitmentCreate: {
+            /**
+             * Buyer Item Id
+             * Format: uuid
+             */
+            buyer_item_id: string;
+            /** Desired Qty */
+            desired_qty: number | string;
+            /** Latitude */
+            latitude: number;
+            /** Longitude */
+            longitude: number;
+            /** Min Qty */
+            min_qty?: number | string | null;
+            /**
+             * Needed By
+             * Format: date-time
+             */
+            needed_by: string;
         };
         /** CounterRecommendation */
         CounterRecommendation: {
@@ -1706,6 +2025,75 @@ export interface components {
             /** New Password */
             new_password: string;
         };
+        /** Pool */
+        Pool: {
+            /** Acceptance Deadline */
+            acceptance_deadline: string | null;
+            allocation: components["schemas"]["Allocation"] | null;
+            /**
+             * Base Unit
+             * @enum {string}
+             */
+            base_unit: "kg" | "L" | "unit";
+            /** Category Code */
+            category_code: string;
+            commitment: components["schemas"]["Commitment"];
+            /** Expiry Reason */
+            expiry_reason: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Needed By
+             * Format: date-time
+             */
+            needed_by: string;
+            /** Status */
+            status: string;
+            /** Target Qty */
+            target_qty: string;
+        };
+        /** PoolDecision */
+        PoolDecision: {
+            /**
+             * Approval Id
+             * Format: uuid
+             */
+            approval_id: string;
+            /** Payload Hash */
+            payload_hash: string;
+        };
+        /** PoolDecisionReceipt */
+        PoolDecisionReceipt: {
+            /**
+             * Pool Id
+             * Format: uuid
+             */
+            pool_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "approved" | "declined";
+        };
+        /** PoolReview */
+        PoolReview: {
+            /**
+             * Approval Id
+             * Format: uuid
+             */
+            approval_id: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            payload: components["schemas"]["AllocationPayload"];
+            /** Payload Hash */
+            payload_hash: string;
+        };
         /** ProductBody */
         ProductBody: {
             /** Allocation Step */
@@ -1955,6 +2343,8 @@ export interface components {
             line_tax: string;
             /** Line Total */
             line_total: string;
+            /** Pool Id */
+            pool_id?: string | null;
             /**
              * Product Id
              * Format: uuid
@@ -2274,6 +2664,45 @@ export interface components {
              */
             sent_at: string;
         };
+        /** SupplierPoolRfq */
+        SupplierPoolRfq: {
+            /**
+             * Base Unit
+             * @enum {string}
+             */
+            base_unit: "kg" | "L" | "unit";
+            /** Category Code */
+            category_code: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Needed By
+             * Format: date-time
+             */
+            needed_by: string;
+            /** Quantity */
+            quantity: string;
+            /** Region Lat */
+            region_lat: string;
+            /** Region Lng */
+            region_lng: string;
+            /** Region Radius Km */
+            region_radius_km: string;
+            /**
+             * Response Deadline
+             * Format: date-time
+             */
+            response_deadline: string;
+            /** Specs */
+            specs: {
+                [key: string]: string;
+            };
+            /** Status */
+            status: string;
+        };
         /** SupplierRfq */
         SupplierRfq: {
             /**
@@ -2454,6 +2883,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminPurchaseOrder"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_admin_notifications_admin_notifications_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Notification"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_admin_read_admin_notifications__notification_id__read_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                notification_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Notification"];
                 };
             };
             /** @description Validation Error */
@@ -3562,6 +4056,312 @@ export interface operations {
             };
         };
     };
+    supplier_pool_quotes_pool_rfqs__rfq_id__quotes_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rfq_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuoteResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    submit_quote_pool_rfqs__rfq_id__quotes_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                rfq_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QuoteCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuoteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_commitments_pools_commitments_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Commitment"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_commitment_pools_commitments_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommitmentCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Commitment"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    withdraw_commitment_pools_commitments__commitment_id__delete: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                commitment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Commitment"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_pool_pools__pool_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pool_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Pool"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_pools__pool_id__allocations_approve_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                pool_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PoolDecision"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PoolDecisionReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    decline_pools__pool_id__allocations_decline_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                pool_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PoolDecision"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PoolDecisionReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_pools__pool_id__allocations_review_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                pool_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PoolReview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_orders_pos_get: {
         parameters: {
             query?: {
@@ -4165,6 +4965,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    supplier_pool_rfqs_supplier_pool_rfqs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupplierPoolRfq"][];
                 };
             };
         };

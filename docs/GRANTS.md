@@ -45,3 +45,9 @@ Revision `0001_outbox` grants `app_admin` execution of `app_enqueue_verification
 The separate `outbox_maintenance` login has EXECUTE on `app_prune_outbox(integer)` and no direct outbox table grants. The function runs as `outbox_retention_owner`, a dedicated non-login role with role-scoped RLS policies on the event, job, and deduplication tables. Its column-level UPDATE privileges support row locking, and the policies deny updates. The app roles and `PUBLIC` cannot execute the function. [Retention runbook](./OUTBOX_RETENTION.md)
 
 `idempotency_keys.user_id` is required and participates in the unique key `(user_id, tenant_id, endpoint, key)` with `NULLS NOT DISTINCT`. Tenant API calls are constrained to the current tenant and user. Admin calls may use `tenant_id IS NULL`, but remain constrained to `app_current_user_id()` so one administrator cannot replay another user's key.
+
+### FairMatch pools
+
+Migration `0004_fairmatch` forces RLS on pools, commitments, and allocations. Tenant roles can read their own commitments and shares. The pool-buyer helper enables participant RFQ reads, and the invited-supplier policy enables aggregate RFQ reads. The supplier endpoint serves rounded coordinates, critical specs, dates and aggregate quantity. Buyer items and commitments stay outside that projection.
+
+Buyers use the existing actor- and tenant-bound approval records. A scoped database function checks buyer membership, the exact allocation payload, the reviewed hash, and both deadlines before recording a decision. Tenant roles cannot directly update allocations or issue pool POs. The worker creates group RFQs, reserves the selected quantity, and converts the hold after unanimous approval. Deferred database checks tie the pooled RFQ, quantity, approval records, orders, and individual holds together.

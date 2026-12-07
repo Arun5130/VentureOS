@@ -13,7 +13,7 @@ export function Orders({ mode, tenantId }: { mode: "buyer" | "supplier"; tenantI
     <div className="section-line"><h2>Purchase orders</h2><button onClick={orders.reload}>Refresh orders</button></div>
     {!visible ? <Loading error={orders.error} /> : visible.length === 0 ? <p className="muted">No orders on this page.</p> :
       visible.map((order) => <details className="row-detail" key={order.id}>
-        <summary><span><strong>PO {shortId(order.id)}</strong><small>{amount(order.quantity)} ordered · Delivery {date(order.delivery_deadline)}</small></span>
+        <summary><span><strong>PO {shortId(order.id)}{order.pool_id && " · Pooled"}</strong><small>{amount(order.quantity)} ordered · Delivery {date(order.delivery_deadline)}</small></span>
           <span>{money(order.line_total)} <Status value={order.status} /></span>
         </summary>
         <OrderActions order={order} mode={mode} done={orders.reload} />
@@ -38,7 +38,7 @@ function OrderActions({ order, mode, done }: { order: Model<"PurchaseOrder">; mo
         await checked(await api.POST("/pos/{po_id}/receive", { params: { ...mutation(), path } }));
         done();
       }}>Receive order</Action>}
-      {(open || (mode === "supplier" && flagged)) && <Action secondary action={async () => {
+      {(mode === "supplier" ? open || flagged : open && !order.pool_id) && <Action secondary action={async () => {
         if (!window.confirm("Cancel this purchase order?")) return;
         const params = { ...mutation(), path };
         if (mode === "buyer") await checked(await api.POST("/pos/{po_id}/cancel", { params }));

@@ -69,9 +69,9 @@ export const api = createClient<paths>({
 
 export const mutation = () => ({ header: { "Idempotency-Key": crypto.randomUUID() } });
 
-export async function signIn(body: Omit<Model<"LoginBody">, "platform_admin">) {
+export async function signIn({ platform_admin = false, ...credentials }: Omit<Model<"LoginBody">, "platform_admin"> & { platform_admin?: boolean }) {
   await refreshFlight;
-  access = await checked(await authClient.POST("/auth/login", { body: { ...body, platform_admin: false } }));
+  access = await checked(await authClient.POST("/auth/login", { body: { ...credentials, platform_admin } }));
   return access;
 }
 

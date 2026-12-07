@@ -8,14 +8,15 @@ import { Inventory, Requests, Search } from "./buyer";
 import { Catalog, SupplierRequests } from "./supplier";
 import { Copilot } from "./copilot";
 import { Orders } from "./orders";
+import { BuyerPools, SupplierPools } from "./fairmatch";
 import { Action, Form, Loading, Status, amount, date, shortId, text, useLoad } from "./ui";
 
 type Mode = "buyer" | "supplier";
-type View = "Copilot" | "Overview" | "Inventory" | "Search" | "Requests" | "Orders" | "Catalog" | "Notifications" | "Team";
+type View = "Copilot" | "Overview" | "Inventory" | "Search" | "Requests" | "Pools" | "Orders" | "Catalog" | "Notifications" | "Team";
 type Product = Model<"MarketplaceProduct">;
 
-const buyerViews: View[] = ["Overview", "Inventory", "Search", "Copilot", "Requests", "Orders"];
-const supplierViews: View[] = ["Overview", "Catalog", "Requests", "Orders"];
+const buyerViews: View[] = ["Overview", "Inventory", "Search", "Copilot", "Requests", "Pools", "Orders"];
+const supplierViews: View[] = ["Overview", "Catalog", "Requests", "Pools", "Orders"];
 
 export function Workspace({ mode }: { mode: Mode }) {
   const router = useRouter();
@@ -95,9 +96,13 @@ export function Workspace({ mode }: { mode: Mode }) {
             {view === "Requests" && (mode === "buyer"
               ? <Requests initialId={requestId} selected={selected} clear={() => setSelected([])} openOrders={() => navigate("Orders")} />
               : <SupplierRequests />)}
+            {view === "Pools" && (mode === "buyer"
+              ? <BuyerPools key={requestId} initialPool={requestId} openDraft={id => navigate("Requests", id)}
+                openOrders={() => navigate("Orders")} />
+              : <SupplierPools />)}
             {view === "Catalog" && <Catalog categories={categories} />}
             {view === "Orders" && <Orders mode={mode} tenantId={tenantId} />}
-            {view === "Notifications" && <Notifications />}
+            {view === "Notifications" && <Notifications navigate={navigate} />}
             {view === "Team" && <Team />}
           </>}
       </main>
@@ -139,14 +144,24 @@ function Overview({ mode, navigate }: { mode: Mode; navigate: (view: View) => vo
   </div>;
 }
 
-function Notifications() {
+function Notifications({ navigate }: { navigate: (view: View, id?: string) => void }) {
   const notices = useLoad(async () => checked(await api.GET("/notifications")), []);
-  const names: Record<string, string> = { "po.delivery_reminder": "Delivery reminder", "verification.decided": "Supplier verification review" };
+  const names: Record<string, string> = {
+    "po.delivery_reminder": "Delivery reminder", "verification.decided": "Supplier verification review",
+    "pool.allocation_proposed": "Pool allocation ready to review", "pool.fallback": "Solo request draft ready",
+    "pool.committed": "Pooled purchase order created",
+  };
   return <section className="panel"><h2>Inbox</h2>
     {!notices.value ? <Loading error={notices.error} /> : notices.value.length === 0 ? <p className="muted">No notifications yet.</p> :
       notices.value.map((notification) => <div className="list-row" key={notification.id}>
         <div><strong>{names[notification.kind] ?? notification.kind}</strong><small>{date(notification.created_at)}</small>
-          {typeof notification.payload?.po_id === "string" && <p>PO {shortId(notification.payload.po_id)} awaits delivery confirmation.</p>}
+          {notification.kind === "po.delivery_reminder" && typeof notification.payload?.po_id === "string" &&
+            <p>PO {shortId(notification.payload.po_id)} awaits delivery confirmation.</p>}
+          {notification.kind === "pool.allocation_proposed" && typeof notification.payload?.pool_id === "string" &&
+            <button onClick={() => navigate("Pools", String(notification.payload.pool_id))}>Open pool</button>}
+          {notification.kind === "pool.fallback" && typeof notification.payload?.rfq_id === "string" &&
+            <button onClick={() => navigate("Requests", String(notification.payload.rfq_id))}>Open solo draft</button>}
+          {notification.kind === "pool.committed" && <button onClick={() => navigate("Orders")}>View purchase orders</button>}
           {typeof notification.payload?.status === "string" && <p>{notification.payload.status}{typeof notification.payload.reason === "string" && ` · ${notification.payload.reason}`}</p>}
         </div>
         {!notification.read_at && <Action secondary action={async () => {

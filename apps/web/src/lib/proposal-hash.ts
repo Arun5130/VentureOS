@@ -1,5 +1,3 @@
-import type { Model } from "./api";
-
 // Match workflow.digest: Python sorts keys by Unicode code point and escapes non-ASCII.
 function compareKeys(a: string, b: string): number {
   const left = Array.from(a);
@@ -21,7 +19,7 @@ function canonical(value: unknown): string {
     "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
 }
 
-export async function proposalHash(payload: Model<"Draft">): Promise<string> {
+export async function proposalHash(payload: object): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical(payload)));
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
 }

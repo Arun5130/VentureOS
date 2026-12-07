@@ -350,7 +350,8 @@ def quote_product_facts(conn: Connection, product_ids: list[UUID]) -> dict[UUID,
     with conn.cursor(row_factory=dict_row) as cursor:
         return {
             row["id"]: row for row in cursor.execute("""
-                SELECT p.id, p.category_code, p.base_unit, p.specs, p.moq, p.on_hand - p.reserved_qty AS available,
+                SELECT p.id, p.category_code, p.base_unit, p.specs, p.moq, p.allocation_step,
+                       p.on_hand - p.reserved_qty AS available,
                        s.verification_status
                 FROM catalog_products p LEFT JOIN supplier_profiles s ON s.tenant_id = p.supplier_tenant_id
                 WHERE p.id = ANY(%s) AND p.archived_at IS NULL
@@ -371,3 +372,59 @@ def consume_order_hold(conn: Connection, po_id: UUID) -> bool:
 def release_order_hold(conn: Connection, po_id: UUID, *, supply: bool) -> datetime | None:
     released_at, = conn.execute("SELECT app_release_order_hold(%s, %s)", (po_id, supply)).fetchone()
     return released_at
+
+
+def pool_catalog(conn: Connection, pool: dict, excluded_buyers: list[UUID]) -> list[dict]:
+    with conn.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute("""
+            SELECT p.supplier_tenant_id, p.moq, p.specs
+            FROM catalog_products p
+            JOIN supplier_profiles s ON s.tenant_id = p.supplier_tenant_id
+            JOIN tenants t ON t.id = p.supplier_tenant_id AND t.can_supply
+            WHERE p.category_code = %s AND p.base_unit = %s AND p.archived_at IS NULL
+              AND NOT (p.supplier_tenant_id = ANY(%s))
+              AND app_haversine_km(s.latitude, s.longitude, %s, %s) <= %s
+            ORDER BY p.moq, p.supplier_tenant_id
+        """, (pool["category_code"], pool["base_unit"], excluded_buyers, pool["region_center_lat"],
+              pool["region_center_lng"], pool["radius_km"])).fetchall()
+
+
+def reserve_pool_stock(conn: Connection, quote: dict, pool_id: UUID, deadline: datetime) -> UUID | None:
+    if not conn.execute("""
+        UPDATE catalog_products SET reserved_qty = reserved_qty + %s
+        WHERE id = %s AND supplier_tenant_id = %s AND archived_at IS NULL AND on_hand - reserved_qty >= %s
+    """, (quote["quantity"], quote["product_id"], quote["supplier_tenant_id"], quote["quantity"])).rowcount:
+        return None
+    hold_id = uuid7()
+    conn.execute("""
+        INSERT INTO stock_holds (id, kind, supplier_tenant_id, product_id, reference_id, quantity, expires_at)
+        VALUES (%s, 'pool_acceptance', %s, %s, %s, %s, %s)
+    """, (hold_id, quote["supplier_tenant_id"], quote["product_id"], pool_id, quote["quantity"], deadline))
+    return hold_id
+
+
+def release_pool_stock(conn: Connection, hold_id: UUID, *, reason: str, convert: bool = False) -> None:
+    row = conn.execute("""
+        UPDATE stock_holds SET status = 'released', released_at = clock_timestamp(), release_reason = %s
+        WHERE id = %s AND kind = 'pool_acceptance' AND status = 'active'
+        RETURNING product_id, quantity
+    """, (reason, hold_id)).fetchone()
+    if row is None:
+        raise RuntimeError("Pool acceptance hold unavailable")
+    if not convert:
+        conn.execute("UPDATE catalog_products SET reserved_qty = reserved_qty - %s WHERE id = %s", (row[1], row[0]))
+
+
+def insert_pool_order_hold(conn: Connection, order_id: UUID, quote: dict, quantity: Decimal) -> None:
+    conn.execute("""
+        INSERT INTO stock_holds (id, kind, supplier_tenant_id, product_id, reference_id, quantity)
+        VALUES (%s, 'po', %s, %s, %s, %s)
+    """, (order_id, quote["supplier_tenant_id"], quote["product_id"], order_id, quantity))
+
+
+def held_pool_product(conn: Connection, product_id: UUID) -> dict | None:
+    with conn.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute("""
+            SELECT category_code, base_unit, specs
+            FROM catalog_products WHERE id = %s FOR NO KEY UPDATE
+        """, (product_id,)).fetchone()

@@ -12,6 +12,8 @@ from ventureos.copilot.provider import configured_intake
 from ventureos.copilot.tools import Refusal
 from ventureos.copilot_http import COPILOT_LIMITS, router as copilot_router
 from ventureos.embedding_provider import configured_embeddings
+from ventureos.fairmatch import service as fairmatch_service
+from ventureos.fairmatch_http import router as fairmatch_router
 from ventureos.identity import links, sessions, verification
 from ventureos.identity.http import AdminConnectionUnavailable, AuthSettings, CsrfRejected, InvalidLoginScope, router
 from ventureos.identity.link_http import InvalidRecipient, admin_router, router as link_router
@@ -76,6 +78,7 @@ def create_app(settings: AuthSettings | None = None) -> FastAPI:
     app.include_router(supplier_router)
     app.include_router(procurement_router)
     app.include_router(copilot_router)
+    app.include_router(fairmatch_router)
     app.include_router(notifications_router)
     app.include_router(health_router)
     app.include_router(metrics_router)
@@ -129,6 +132,13 @@ def create_app(settings: AuthSettings | None = None) -> FastAPI:
         procurement_service.ReceiptItemMismatch: (409, "RECEIPT_ITEM_MISMATCH", "The selected buyer item no longer matches the order."),
         procurement_service.OrderHoldUnavailable: (409, "ORDER_HOLD_UNAVAILABLE", "The stock reservation is unavailable."),
         procurement_service.PurchaseOrderNotCancellable: (409, "PO_NOT_CANCELLABLE", "The purchase order cannot be cancelled in its current state."),
+        procurement_service.PoolOrderBuyerCancellationForbidden: (403, "POOL_ORDER_CANCELLATION_FORBIDDEN",
+                                                                 "Buyers cannot cancel pooled orders."),
+        fairmatch_service.PoolNotFound: (404, "POOL_NOT_FOUND", "The pool was not found."),
+        fairmatch_service.CommitmentNotFound: (404, "COMMITMENT_NOT_FOUND", "The commitment was not found."),
+        fairmatch_service.CommitmentLocked: (409, "COMMITMENT_LOCKED", "Only open commitments can be withdrawn."),
+        fairmatch_service.InvalidCommitment: (422, "INVALID_COMMITMENT", "Check the minimum quantity and delivery date."),
+        fairmatch_service.NoPoolProposal: (409, "POOL_PROPOSAL_UNAVAILABLE", "This allocation is no longer available to review."),
         NotificationNotFound: (404, "NOTIFICATION_NOT_FOUND", "The notification was not found."),
         procurement_service.PurchaseOrderNotFlaggable: (409, "PO_NOT_FLAGGABLE", "The purchase order cannot be flagged in its current state."),
         procurement_service.PurchaseOrderNotResolvable: (409, "PO_NOT_RESOLVABLE", "The purchase order is no longer available for resolution."),
@@ -148,6 +158,7 @@ def create_app(settings: AuthSettings | None = None) -> FastAPI:
         "APPROVAL_EXPIRED": (410, "APPROVAL_EXPIRED", "The approval has expired."),
         "APPROVAL_MISMATCH": (409, "APPROVAL_MISMATCH", "Review the exact proposal before deciding."),
         "APPROVAL_STALE": (409, "APPROVAL_STALE", "The RFQ inputs changed. Request a new proposal."),
+        "POOL_APPROVAL_STALE": (409, "POOL_APPROVAL_STALE", "The pool or selected item changed. Refresh the pool."),
         "APPROVAL_REQUIRED": (403, "APPROVAL_REQUIRED", "Buyer approval is required."),
         "COPILOT_TURN_IN_FLIGHT": (409, "COPILOT_TURN_IN_FLIGHT", "A Copilot turn is already in progress. Try again."),
         "COPILOT_BUDGET_EXHAUSTED": (409, "COPILOT_BUDGET_EXHAUSTED",
